@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 import hmac
+import os
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
 import sqlite3
@@ -14,7 +15,7 @@ import psycopg
 from .delivery import LineClient, PreviewChanged, Routes, build_digests, preview_version
 from .mailbox import Mail, read_files, read_mailpit
 from .store import Store
-from .workflow import configured_agent, dispatch, ingest, line_config
+from .workflow import configured_agent, dispatch, ingest, line_config, line_routes
 
 
 DEMO_INBOX = Path(__file__).resolve().parents[1] / "examples" / "inbox"
@@ -103,16 +104,31 @@ def create_app(
                 yield store
 
     def state(store: Store) -> dict:
-        metadata = {"demo_only": demo_only, "mailpit_available": bool(mailpit_url) and not demo_only}
-        if demo_only:
-            return dashboard_state(store, Routes({}, ""), line_configured=False) | metadata
+        required = []
+        if hosted and not database_url:
+            required.append("DATABASE_URL")
+        if hosted and not dashboard_password:
+            required.append("DASHBOARD_PASSWORD")
+        if not os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip():
+            required.append("LINE_CHANNEL_ACCESS_TOKEN")
+        invalid_routes = False
         try:
-            _, routes = line_config()
+            routes = line_routes()
         except ValueError:
-            return dashboard_state(store, Routes({}, ""), line_configured=False) | metadata
+            routes = Routes({}, "")
+            invalid_routes = True
+        if not invalid_routes and not (routes.default or routes.by_position):
+            required.append("LINE_RECIPIENT_ID")
         return dashboard_state(
-            store, routes, line_configured=bool(routes.default or routes.by_position),
-        ) | metadata
+            store, Routes({}, "") if demo_only else routes,
+            line_configured=not required and not invalid_routes,
+        ) | {
+            "demo_only": demo_only,
+            "hosted": hosted,
+            "mailpit_available": bool(mailpit_url) and not demo_only,
+            "setup_required": required,
+            "invalid_line_routes": invalid_routes,
+        }
 
     @app.before_request
     def protect_actions():
@@ -221,11 +237,15 @@ def create_app(
                 return jsonify(error="ตรวจสถานะปลายทาง LINE และรายการรอส่ง", state=current), 409
 
             token, routes = line_config()
+            errors = []
             try:
                 with httpx.Client(timeout=15) as client:
-                    sent, failed = dispatch(store, routes, LineClient(client, token), payload["preview_version"])
+                    sent, failed = dispatch(
+                        store, routes, LineClient(client, token), payload["preview_version"],
+                        errors=errors,
+                    )
             except PreviewChanged:
                 return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=state(store)), 409
-            return jsonify(state=state(store), sent=sent, failed=failed)
+            return jsonify(state=state(store), sent=sent, failed=failed, errors=errors)
 
     return app

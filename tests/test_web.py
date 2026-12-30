@@ -1,9 +1,11 @@
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from interview_assistant.delivery import DeliveryError
 from interview_assistant.web import DEMO_INBOX, create_app
 
 
@@ -61,6 +63,28 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(data["state"]["appointments"], 1)
                 self.assertFalse(data["state"]["can_send"])
                 self.assertIn("Candidate A", data["state"]["messages"][0]["text"])
+
+    def test_line_error_explains_failed_send_and_keeps_message_queued(self):
+        raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()
+        settings = {"LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_RECIPIENT_ID": "U" + "a" * 32}
+        with (
+            TemporaryDirectory() as temporary,
+            patch.dict("os.environ", settings, clear=True),
+            patch("interview_assistant.web.LineClient.push", side_effect=DeliveryError("LINE returned HTTP 401")),
+            redirect_stderr(StringIO()),
+        ):
+            client = create_app(Path(temporary) / "web.sqlite3").test_client()
+            headers = {"X-Dashboard-Token": client.get("/api/state").get_json()["token"]}
+            imported = client.post("/api/import", headers=headers, data={
+                "source": "upload",
+                "emails": (BytesIO(raw), "interview.eml"),
+            }).get_json()
+            result = client.post(
+                "/api/send", headers=headers, json={"preview_version": imported["state"]["preview_version"]},
+            ).get_json()
+            self.assertEqual((result["sent"], result["failed"]), (0, 1))
+            self.assertEqual(result["errors"], ["AI Engineer: LINE returned HTTP 401"])
+            self.assertEqual(result["state"]["waiting"], 1)
 
 
 if __name__ == "__main__":

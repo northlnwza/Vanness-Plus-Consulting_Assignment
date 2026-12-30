@@ -136,6 +136,10 @@ function renderActions() {
     : state?.sent ? "ส่งแล้ว " + state.sent + " ข้อความ" : "ยังไม่มีข้อความรอส่ง";
   let detail = "ตรวจตัวอย่างข้อความก่อนกดส่ง";
   if (embeddedPreview) detail = "เปิดหน้าเว็บจากเซิร์ฟเวอร์เพื่อส่ง LINE";
+  else if (state?.setup_required?.length) {
+    detail = "ตั้งค่า " + state.setup_required.join(", ");
+    if (state.hosted) detail += " ใน Vercel Production แล้ว Redeploy";
+  } else if (state?.invalid_line_routes) detail = "ตรวจรูปแบบ JSON ใน LINE_ROLE_ROUTES";
   else if (state?.demo_only) detail = "ตั้งฐานข้อมูลและรหัสผ่านแดชบอร์ดเพื่อเปิดส่ง LINE จริง";
   else if (state && !state.line_configured) detail = "ตั้งค่า LINE token และผู้รับใน environment";
   else if (state?.waiting && !state.destinations_ready) detail = "ตรวจค่าปลายทาง LINE ของรายการรอส่ง";
@@ -209,9 +213,10 @@ byId("send-button").addEventListener("click", () => {
   if (!model.state?.can_send) return;
   runAction("send", "/api/send", JSON.stringify({ preview_version: model.state.preview_version }), {
     "Content-Type": "application/json",
-  }, ({ sent, failed }) => {
+  }, ({ sent, failed, errors }) => {
     if (failed) {
-      notice("LINE ตอบรับ " + sent + " ข้อความ · รอตรวจหรือส่งซ้ำ " + failed + " ข้อความ", "error");
+      const summary = "LINE ตอบรับ " + sent + " ข้อความ · ค้าง " + failed + " ข้อความ";
+      notice(errors?.length ? summary + " · " + errors[0] : summary, "error");
     } else {
       notice("LINE ตอบรับแล้ว " + sent + " ข้อความ");
     }

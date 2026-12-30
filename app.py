@@ -9,7 +9,7 @@ from interview_assistant.web import create_app
 app = create_app(
     Path(":memory:"),
     hosted=True,
-    database_url=(os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip() or None,
+    database_url=os.getenv("DATABASE_URL", "").strip() or os.getenv("POSTGRES_URL", "").strip() or None,
     dashboard_password=os.getenv("DASHBOARD_PASSWORD", ""),
     mailpit_url=os.getenv("MAILPIT_URL") or None,
 )

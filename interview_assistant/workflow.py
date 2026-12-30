@@ -71,8 +71,12 @@ def line_config() -> tuple[str, Routes]:
     token = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "").strip()
     if not token:
         raise ValueError("Set LINE_CHANNEL_ACCESS_TOKEN")
+    return token, line_routes()
+
+
+def line_routes() -> Routes:
     recipient = os.getenv("LINE_RECIPIENT_ID", "").strip() or os.getenv("LINE_GROUP_ID", "")
-    return token, Routes.parse(os.getenv("LINE_ROLE_ROUTES", "{}"), recipient)
+    return Routes.parse(os.getenv("LINE_ROLE_ROUTES", "{}"), recipient)
 
 
 def dispatch(
@@ -80,28 +84,34 @@ def dispatch(
     routes: Routes,
     line: LineClient,
     expected_preview: str | None = None,
+    *,
+    errors: list[str] | None = None,
 ) -> tuple[int, int]:
+    def report(message: str) -> None:
+        print(message, file=sys.stderr)
+        if errors is not None:
+            errors.append(message)
+
     missing_routes, deliveries = store.queue(routes, expected_preview)
     for position in sorted(missing_routes):
-        print(f"Missing LINE destination for {position}", file=sys.stderr)
+        report(f"Missing LINE destination for {position}")
     sent, failed = 0, len(missing_routes)
     for delivery in deliveries:
         if routes.recipient(delivery.position_key) != delivery.recipient:
-            print(f"Queued destination changed for {delivery.position}", file=sys.stderr)
+            report(f"Queued destination changed for {delivery.position}")
             failed += 1
             continue
         attempt = store.begin_attempt(delivery.retry_key)
         if attempt is None or attempt.first_attempt_at is None:
             continue
         if datetime.now(timezone.utc) - attempt.first_attempt_at >= timedelta(hours=24):
-            print(f"Review expired LINE retry for {delivery.position} ({delivery.retry_key})",
-                  file=sys.stderr)
+            report(f"Review expired LINE retry for {delivery.position}")
             failed += 1
             continue
         try:
             line.push(attempt)
         except DeliveryError as exc:
-            print(f"Pending LINE digest for {delivery.position}: {exc}", file=sys.stderr)
+            report(f"{delivery.position}: {exc}")
             failed += 1
         else:
             store.mark_sent(attempt.retry_key)

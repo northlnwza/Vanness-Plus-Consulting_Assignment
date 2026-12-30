@@ -200,7 +200,7 @@ h2 { font-size: 1rem; font-weight: 750; }
 .chat-message pre { margin: 0; position: relative; color: #233e33; font: .86rem/1.65 "Noto Sans Thai", system-ui, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
 .send-area { border-top: 1px solid #deebe2; padding: 14px 15px; display: grid; gap: 11px; }
 .send-info strong { display: block; font-size: .89rem; }
-.send-info span { color: var(--muted); font-size: .77rem; }
+.send-info span { color: var(--muted); font-size: .77rem; overflow-wrap: anywhere; }
 .button-line { background: var(--line); color: #fff; width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 11px 13px; }
 .button-line:hover:not(:disabled) { background: #0a6d3e; }
 .button-line:disabled { background: #e0ebe4; color: #4e6559; }

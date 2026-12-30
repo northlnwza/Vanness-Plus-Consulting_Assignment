@@ -26,6 +26,7 @@ class HostedDashboardTests(unittest.TestCase):
             self.assertEqual((state["emails"], state["appointments"], state["waiting"]), (11, 12, 6))
             self.assertTrue(state["demo_only"])
             self.assertFalse(state["can_send"])
+            self.assertEqual(state["setup_required"], ["DASHBOARD_PASSWORD"])
             response = client.post(
                 "/api/send",
                 json={"preview_version": state["preview_version"]},
@@ -51,7 +52,9 @@ class HostedDashboardTests(unittest.TestCase):
                 headers=headers | {"X-Dashboard-Token": initial["token"]},
             )
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(response.get_json()["state"]["waiting"], 6)
+            state = response.get_json()["state"]
+            self.assertEqual(state["waiting"], 6)
+            self.assertEqual(state["setup_required"], ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_RECIPIENT_ID"])
 
 
 if __name__ == "__main__":
