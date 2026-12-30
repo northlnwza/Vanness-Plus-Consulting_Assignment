@@ -24,7 +24,7 @@
           <label><input type="radio" name="source" value="upload"><span>อัปโหลดไฟล์</span></label>
           <label><input type="radio" name="source" value="text"><span>วางข้อความ</span></label>
         </div>
-        <button type="submit" id="import-button" class="button button-dark" disabled>ประมวลผลที่เลือก</button>
+        <button type="submit" id="import-button" class="button button-dark" disabled hidden>อ่านอีเมล</button>
       </div>
       <label class="upload-field" id="upload-field" hidden>
         เลือกไฟล์ .eml หรือ .txt
@@ -44,19 +44,19 @@
 
     <div class="workspace">
       <div class="sources-column">
-        <section class="card source-card" aria-labelledby="list-heading">
+        <section class="card source-card" id="source-card" aria-labelledby="list-heading">
           <header class="panel-header">
             <h2 id="list-heading">อีเมลต้นฉบับ</h2>
             <input type="search" id="search" aria-label="ค้นหาหัวข้อหรือผู้ส่ง" placeholder="ค้นหาหัวข้อหรือผู้ส่ง">
-            <div class="selection-tools" id="selection-tools">
+            <div class="selection-tools">
               <select id="source-filter" aria-label="รูปแบบอีเมล">
                 <option value="all">ทุกอีเมล</option>
                 <option value="free-form">ตัวอย่างข้อความอิสระ</option>
               </select>
-              <button type="button" class="text-button" id="select-visible">เลือกรายการที่แสดง</button>
+              <button type="button" class="text-button" id="queue-visible">เข้าคิวทั้งหมดที่แสดง</button>
             </div>
           </header>
-          <div class="source-list" id="source-list"><p class="empty">กำลังโหลดอีเมล…</p></div>
+          <ul class="source-list" id="source-list"><li class="empty">กำลังโหลดอีเมล…</li></ul>
         </section>
 
         <section class="card email-preview" aria-labelledby="email-preview-heading">
@@ -70,11 +70,14 @@
       </div>
 
       <section class="card analysis-panel" id="analysis-panel" aria-labelledby="analysis-heading" hidden>
-        <header class="panel-header">
-          <h2 id="analysis-heading">ผลการประมวลผล</h2>
-          <p id="run-stats"></p>
+        <header class="panel-header analysis-header">
+          <div>
+            <h2 id="analysis-heading">กองประมวลผล</h2>
+            <p id="run-stats" role="status"></p>
+          </div>
+          <button type="submit" form="source-form" class="button button-dark" id="process-button" disabled hidden>ประมวลผล</button>
         </header>
-        <div class="analysis-content" id="analysis-content"></div>
+        <ul class="analysis-content" id="analysis-content"></ul>
       </section>
 
       <section class="card line-preview" id="line-preview" aria-labelledby="preview-heading" hidden>
