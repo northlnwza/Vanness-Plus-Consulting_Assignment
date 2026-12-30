@@ -146,6 +146,14 @@ class HostedDashboardTests(unittest.TestCase):
             self.assertFalse(demo["state"]["can_send"])
             self.assertEqual(private.get("/api/state").get_json()["state"]["appointments"], 34)
 
+            private.delete_cookie(app.config["SESSION_COOKIE_NAME"], domain="dashboard.test")
+            expired = private.post(
+                "/api/send", json={"preview_version": pasted["state"]["preview_version"]},
+                headers={"X-Dashboard-Token": live["token"]},
+            )
+            self.assertEqual(expired.status_code, 409)
+            self.assertTrue(expired.get_json()["access_required"])
+
     def test_public_upload_and_paste_preview_only_the_submitted_emails(self):
         text = "ชื่อผู้สมัคร: ผู้สมัครทดสอบ\nตำแหน่ง: Test Role\nวันที่: ๙ ส.ค. ๒๕๖๙\nเวลา: 09:00"
         mail = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()

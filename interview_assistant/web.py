@@ -224,6 +224,8 @@ def create_app(
         g.demo_only = hosted and (not live_access or request.args.get("preview") == "1")
         g.write_token = "public-demo" if g.demo_only else write_token
         if request.method == "POST" and request.endpoint != "activate_access":
+            if g.demo_only and request.endpoint == "send":
+                return jsonify(error="เปิดลิงก์ส่วนตัวเพื่อส่ง LINE", access_required=True), 409
             if not compare_digest(request.headers.get("X-Dashboard-Token", "").encode(), g.write_token.encode()):
                 return jsonify(error="กรุณาโหลดหน้าเดโมใหม่ก่อนดำเนินการ"), 403
 
@@ -372,8 +374,6 @@ def create_app(
 
     @app.post("/api/send")
     def send():
-        if g.demo_only:
-            return jsonify(error="เปิดลิงก์ส่วนตัวก่อนส่ง LINE จริง"), 409
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("preview_version"), str):
             return jsonify(error="เปิดตัวอย่างสรุปล่าสุดก่อนส่ง"), 400

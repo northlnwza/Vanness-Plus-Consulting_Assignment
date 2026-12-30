@@ -6,7 +6,7 @@ const model = {
   inbox: null,
   state: null,
   token: "",
-  live: new URLSearchParams(window.location.search).get("mode") === "live",
+  preview: new URLSearchParams(window.location.search).get("preview") === "1",
   busy: "",
   sourceId: "",
   selected: new Set(),
@@ -39,12 +39,15 @@ function notice(message, tone = "info") {
 
 async function getJson(path, options) {
   const url = new URL(path, window.location.href);
-  if (!model.live) url.searchParams.set("preview", "1");
+  if (model.preview) url.searchParams.set("preview", "1");
   const response = await fetch(url, options);
   const data = await response.json().catch(() => ({}));
   if (data.inbox) model.inbox = data.inbox;
   if (data.token) model.token = data.token;
   if (data.state) model.state = data.state;
+  if (data.access_required && model.state) {
+    model.state = { ...model.state, demo_only: true, can_send: false };
+  }
   if (data.readings) {
     model.readings = new Map(data.readings.map((reading) => [reading.id, reading]));
     model.geminiCalls = data.result.gemini_calls;
@@ -233,13 +236,13 @@ function renderLine() {
     list.append(card);
   }
   if (!state.messages.length) list.append(node("p", "empty", "ยังไม่มีนัดที่พร้อมทำสรุป"));
-  let text = "";
-  if (state.demo_only) text = "เปิดลิงก์ส่วนตัวเพื่อส่ง LINE";
+  let text = "ชุดนี้ไม่มีข้อความรอส่ง";
+  if (state.demo_only) text = "เปิดลิงก์ส่วนตัว (DASHBOARD_ACCESS_LINK) แล้วประมวลผลอีเมลเพื่อส่ง LINE";
   else if (state.setup_required?.length) text = "ตั้งค่า " + state.setup_required.join(", ");
   else if (state.invalid_line_routes || (state.waiting && !state.destinations_ready)) text = "ตรวจค่าผู้รับ LINE ของแต่ละตำแหน่ง";
   else if (selectionChanged()) text = "ประมวลผลรายการที่เลือกก่อนส่ง";
   else if (state.waiting) text = "ส่งตามข้อความและผู้รับที่แสดง";
-  else if (state.sent) text = "ส่งแล้ว " + state.sent + " ข้อความ";
+  else if (state.sent) text = "ส่งแล้ว " + state.sent + " ข้อความ · เลือกอีเมลฉบับอื่นเพื่อส่งรอบใหม่";
   byId("send-detail").textContent = text;
   const button = byId("send-button");
   button.disabled = !!model.busy || !state.can_send || selectionChanged();
@@ -388,8 +391,8 @@ async function loadDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ access }),
       });
-      model.live = true;
-      url.searchParams.set("mode", "live");
+      model.preview = false;
+      url.searchParams.delete("preview");
       window.history.replaceState(null, "", url);
     } catch (error) {
       notice(error.message, "error");
