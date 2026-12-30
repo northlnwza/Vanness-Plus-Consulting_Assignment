@@ -34,6 +34,8 @@ uv run --frozen --env-file .env python -m interview_assistant serve --port 3000
 2. ใช้ **Production Branch** เป็น `main` หลังเชื่อม GitHub แล้ว Vercel จะสร้าง Production Deployment จาก commit ที่ push เข้า `main` และ Preview Deployment จาก branch อื่น โดยใช้การตั้งค่า Git Integration ของโปรเจกต์ [Vercel GitHub Integration](https://vercel.com/docs/git/vercel-for-github)
 3. กด **Deploy** เพื่อเปิดหน้าเดโมจาก URL ของ Vercel ทุกคนเปิดดูอีเมลสมมติ 25 ฉบับ รวม 33 นัดและ 12 ตำแหน่งได้ทันทีโดยไม่ต้องล็อกอิน ผลจากไฟล์หรือข้อความที่ลองบนหน้าเดโมอยู่เฉพาะรอบนั้น ใช้ลิงก์ส่วนตัวเพื่อบันทึกผลใน Production และส่ง LINE
 
+สำหรับ repo ส่วนตัวบน Vercel Hobby ให้ใช้ email ที่ยืนยันแล้วใน GitHub ของเจ้าของโปรเจกต์เป็น email ผู้เขียน commit ตรวจค่าด้วย `git config user.email` และเชื่อมบัญชี GitHub เดียวกันใน Vercel Account Settings [การตรวจสิทธิ์ deploy จาก Git](https://vercel.com/docs/deployments/troubleshoot-project-collaboration)
+
 ### เปิดส่ง LINE จริงบน Production
 
 เพิ่มฐานข้อมูล PostgreSQL แยกสำหรับโปรเจกต์ผ่าน **Storage** ใน Vercel หรือเชื่อม PostgreSQL ที่คุณดูแลอยู่ แล้วตั้งค่าต่อไปนี้ใน **Settings → Environment Variables** สำหรับ **Production**
