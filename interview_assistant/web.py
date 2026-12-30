@@ -1,0 +1,231 @@
+"""Dashboard for reviewing interview summaries and sending them to LINE."""
+
+from contextlib import closing, contextmanager
+import hmac
+from pathlib import Path
+from secrets import compare_digest, token_urlsafe
+import sqlite3
+from threading import Lock
+
+from flask import Flask, jsonify, request
+import httpx
+import psycopg
+
+from .delivery import LineClient, PreviewChanged, Routes, build_digests, preview_version
+from .mailbox import Mail, read_files, read_mailpit
+from .store import Store
+from .workflow import configured_agent, dispatch, ingest, line_config
+
+
+DEMO_INBOX = Path(__file__).resolve().parents[1] / "examples" / "inbox"
+
+
+def masked_recipient(recipient: str) -> str:
+    return f"{recipient[0]}…{recipient[-4:]}" if len(recipient) > 5 else ""
+
+
+def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> dict:
+    drafts = list(build_digests(store.unqueued()))
+    history = store.delivery_history()
+    pending = [delivery for delivery, _ in history if delivery.sent_at is None]
+    messages = []
+    for item in drafts:
+        messages.append({
+            "id": f"draft-{item.row_ids[0]}",
+            "position": item.position,
+            "text": item.text,
+            "appointments": len(item.row_ids),
+            "status": "ready",
+            "recipient": masked_recipient(routes.recipient(item.position_key)),
+        })
+    for item, count in history:
+        messages.append({
+            "id": item.retry_key,
+            "position": item.position,
+            "text": item.text,
+            "appointments": count,
+            "status": "sent" if item.sent_at else "queued",
+            "recipient": masked_recipient(item.recipient),
+        })
+    messages.sort(key=lambda item: item["position"].casefold())
+
+    draft_targets = [routes.recipient(item.position_key) for item in drafts]
+    pending_targets_match = all(
+        item.recipient == routes.recipient(item.position_key) for item in pending
+    )
+    destinations_ready = all(draft_targets) and pending_targets_match
+    waiting_count = len(drafts) + len(pending)
+    sent_count = len(history) - len(pending)
+    return {
+        "messages": messages,
+        "reviews": [dict(row) for row in store.pending_reviews()],
+        "emails": store.email_count(),
+        "appointments": sum(message["appointments"] for message in messages),
+        "positions": len({message["position"] for message in messages}),
+        "waiting": waiting_count,
+        "sent": sent_count,
+        "line_configured": line_configured,
+        "destinations_ready": destinations_ready,
+        "can_send": bool(waiting_count and line_configured and destinations_ready),
+        "preview_version": preview_version(drafts, pending, routes),
+    }
+
+
+def create_app(
+    database: Path,
+    *,
+    mailpit_url: str | None = "http://127.0.0.1:8025",
+    demo_inbox: Path = DEMO_INBOX,
+    database_url: str | None = None,
+    dashboard_password: str = "",
+    hosted: bool = False,
+) -> Flask:
+    app = Flask(__name__, static_folder="web_assets", static_url_path="/assets")
+    limit_mb = 4 if hosted else 8
+    app.config["MAX_CONTENT_LENGTH"] = limit_mb * 1024 * 1024
+    demo_only = hosted and not (database_url and dashboard_password)
+    if dashboard_password:
+        write_token = hmac.digest(
+            dashboard_password.encode(), b"interview-assistant/dashboard-csrf/v1", "sha256",
+        ).hex()
+    else:
+        write_token = "public-demo" if demo_only else token_urlsafe(24)
+    lock = Lock()
+
+    @contextmanager
+    def open_store():
+        if demo_only:
+            with closing(Store(Path(":memory:"))) as store:
+                ingest(store, read_files(demo_inbox), None)
+                yield store
+        else:
+            with closing(Store(database, database_url=database_url)) as store:
+                yield store
+
+    def state(store: Store) -> dict:
+        metadata = {"demo_only": demo_only, "mailpit_available": bool(mailpit_url) and not demo_only}
+        if demo_only:
+            return dashboard_state(store, Routes({}, ""), line_configured=False) | metadata
+        try:
+            _, routes = line_config()
+        except ValueError:
+            return dashboard_state(store, Routes({}, ""), line_configured=False) | metadata
+        return dashboard_state(
+            store, routes, line_configured=bool(routes.default or routes.by_position),
+        ) | metadata
+
+    @app.before_request
+    def protect_actions():
+        if dashboard_password:
+            auth = request.authorization
+            if (
+                not auth or auth.type != "basic" or auth.username != "demo"
+                or not compare_digest((auth.password or "").encode(), dashboard_password.encode())
+            ):
+                return (
+                    jsonify(error="กรอกชื่อผู้ใช้ demo และรหัสผ่านแดชบอร์ด"),
+                    401,
+                    {"WWW-Authenticate": 'Basic realm="Interview Assistant", charset="UTF-8"'},
+                )
+        if request.method == "POST" and not compare_digest(
+            request.headers.get("X-Dashboard-Token", "").encode(), write_token.encode()
+        ):
+            return jsonify(error="กรุณาโหลดหน้าเดโมใหม่ก่อนดำเนินการ"), 403
+
+    @app.after_request
+    def response_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.errorhandler(413)
+    def upload_too_large(_error):
+        return jsonify(error=f"ไฟล์อีเมลรวมกันได้ไม่เกิน {limit_mb} MB ต่อรอบ"), 413
+
+    @app.errorhandler(psycopg.Error)
+    @app.errorhandler(sqlite3.Error)
+    def database_unavailable(error):
+        app.logger.warning("Dashboard database request failed (%s)", type(error).__name__)
+        return jsonify(error="เชื่อมต่อฐานข้อมูลไม่สำเร็จ กรุณาลองใหม่"), 503
+
+    @app.get("/")
+    def index():
+        return app.send_static_file("index.html")
+
+    @app.get("/api/state")
+    def get_state():
+        with lock, open_store() as store:
+            return jsonify(state=state(store), token=write_token)
+
+    @app.post("/api/import")
+    def import_email():
+        source = request.form.get("source")
+        if source not in {"demo", "mailpit", "upload"}:
+            return jsonify(error="เลือกแหล่งอีเมลก่อนประมวลผล"), 400
+
+        if demo_only:
+            if source != "demo":
+                return jsonify(error="โหมดเดโมใช้ชุดอีเมลตัวอย่าง"), 409
+            with open_store() as store:
+                return jsonify(state=state(store), result={
+                    "processed": store.email_count(), "duplicates": 0, "ignored": 0, "deferred": 0,
+                })
+        if source == "mailpit" and not mailpit_url:
+            return jsonify(error="ตั้ง MAILPIT_URL ก่อนอ่านจาก Mailpit"), 409
+
+        uploaded = request.files.getlist("emails")
+        if source == "upload" and (
+            not 1 <= len(uploaded) <= 30
+            or any(not (item.filename or "").lower().endswith(".eml") for item in uploaded)
+        ):
+            return jsonify(error="เลือกไฟล์ .eml จำนวน 1–30 ไฟล์"), 400
+
+        with lock, open_store() as store, configured_agent() as agent:
+            try:
+                if source == "mailpit":
+                    with httpx.Client(base_url=mailpit_url, timeout=10) as inbox:
+                        result = ingest(store, read_mailpit(inbox), agent)
+                else:
+                    messages = (
+                        read_files(demo_inbox)
+                        if source == "demo"
+                        else [Mail.parse(item.read()) for item in uploaded]
+                    )
+                    result = ingest(store, messages, agent)
+            except httpx.HTTPError:
+                return jsonify(error="อ่าน Mailpit ไม่สำเร็จ ตรวจว่าเปิดกล่องทดสอบแล้ว"), 502
+            except (OSError, ValueError):
+                return jsonify(error="อ่านอีเมลชุดนี้ไม่สำเร็จ ตรวจรูปแบบไฟล์แล้วลองอีกครั้ง"), 400
+            return jsonify(state=state(store), result={
+                "processed": result.processed,
+                "duplicates": result.duplicates,
+                "ignored": result.ignored,
+                "deferred": result.deferred,
+            })
+
+    @app.post("/api/send")
+    def send():
+        if demo_only:
+            return jsonify(error="ตั้งฐานข้อมูลและรหัสผ่านแดชบอร์ดก่อนส่ง LINE จริง"), 409
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or not isinstance(payload.get("preview_version"), str):
+            return jsonify(error="เปิดตัวอย่างสรุปล่าสุดก่อนส่ง"), 400
+
+        with lock, open_store() as store:
+            current = state(store)
+            if payload["preview_version"] != current["preview_version"]:
+                return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=current), 409
+            if not current["can_send"]:
+                return jsonify(error="ตรวจสถานะปลายทาง LINE และรายการรอส่ง", state=current), 409
+
+            token, routes = line_config()
+            try:
+                with httpx.Client(timeout=15) as client:
+                    sent, failed = dispatch(store, routes, LineClient(client, token), payload["preview_version"])
+            except PreviewChanged:
+                return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=state(store)), 409
+            return jsonify(state=state(store), sent=sent, failed=failed)
+
+    return app

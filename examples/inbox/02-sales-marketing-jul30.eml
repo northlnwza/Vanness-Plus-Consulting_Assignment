@@ -1,0 +1,15 @@
+From: Demo Recruiter <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Wed, 29 Jul 2026 09:00:00 +0700
+Message-ID: <sales-marketing-30@example.test>
+Subject: Interview Appointment for Sales & Marketing Trainee on 30th Jul ,2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Interview schedule</p>
+<table>
+  <tr><th>Candidate Name</th><th>Position</th><th>Date &amp; Time</th></tr>
+  <tr><td>Candidate C</td><td>Sales &amp; Marketing Trainee</td><td>30th Jul, 2026 at 10:00 AM</td></tr>
+</table>
+</body></html>

@@ -1,0 +1,7 @@
+.env
+.env.*
+.git/
+.state/
+.venv/
+dashboard-demo.html
+**/__pycache__/

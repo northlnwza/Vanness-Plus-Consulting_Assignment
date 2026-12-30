@@ -1,0 +1,14 @@
+From: Demo Recruiter <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Wed, 29 Jul 2026 09:35:00 +0700
+Message-ID: <backend-engineer-29@example.test>
+Subject: Interview Appointment for Backend Engineer on 29th Jul, 2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<table>
+  <tr><th>Position</th><th>Interview Time</th><th>Candidate Name</th><th>Interview Date</th></tr>
+  <tr><td>Backend Engineer</td><td>10:45</td><td>Candidate K</td><td>29 Jul, 2026</td></tr>
+</table>
+</body></html>

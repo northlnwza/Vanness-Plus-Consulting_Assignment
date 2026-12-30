@@ -1,0 +1,15 @@
+From: Demo Recruiter <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Wed, 29 Jul 2026 09:10:00 +0700
+Message-ID: <data-engineer-31@example.test>
+Subject: Interview Appointment for Data Engineer on 31st Jul, 2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<table>
+  <tr><th>Candidate Name</th><th>Position</th><th>Interview Date</th><th>Interview Time</th></tr>
+  <tr><td>Candidate G</td><td>Data Engineer</td><td>31 Jul, 2026</td><td>15:00</td></tr>
+  <tr><td>Candidate H</td><td>Data Engineer</td><td>31 Jul, 2026</td><td>09:00</td></tr>
+</table>
+</body></html>

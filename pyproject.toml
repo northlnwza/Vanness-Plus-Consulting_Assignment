@@ -1,0 +1,17 @@
+[project]
+name = "interview-email-assistant"
+version = "0.1.0"
+description = "Collect interview appointments from email and deliver per-role LINE digests."
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.13,<5",
+    "flask>=3.1,<4",
+    "google-genai>=1.55,<3",
+    "httpx>=0.28,<1",
+    "pydantic>=2.11,<3",
+    "psycopg[binary]>=3.2,<4",
+    "tzdata>=2025.2",
+]
+
+[tool.uv]
+package = false

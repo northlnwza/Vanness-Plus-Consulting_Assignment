@@ -1,0 +1,14 @@
+From: Demo Recruiter <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Wed, 29 Jul 2026 09:05:00 +0700
+Message-ID: <ai-engineer-trainee-31@example.test>
+Subject: Interview Appointment for AI Engineer Trainee on 31st Jul, 2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<table>
+  <tr><th>Candidate Name</th><th>Position</th><th>Interview Date</th><th>Interview Time</th></tr>
+  <tr><td>Candidate E</td><td>AI Engineer Trainee</td><td>2026-07-31</td><td>09:15</td></tr>
+</table>
+</body></html>
