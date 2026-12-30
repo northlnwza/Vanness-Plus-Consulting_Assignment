@@ -1,0 +1,8 @@
+From: Demo Recruiting <recruiting@example.test>
+To: Interview Assistant <assistant@example.test>
+Subject: Interview Appointment for Data Engineer on 12 Aug 2026
+Message-ID: <gemini-two-appointments@example.test>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Candidate F will interview for Data Engineer on 12 Aug 2026 at 15:00. Candidate G will interview for Data Engineer on 13 Aug 2026 at 09:45. Please reserve both slots.

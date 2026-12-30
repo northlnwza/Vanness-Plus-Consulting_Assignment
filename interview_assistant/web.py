@@ -17,10 +17,11 @@ import psycopg
 from .delivery import LineClient, PreviewChanged, Routes, build_digests, preview_version
 from .mailbox import Mail, read_files, read_mailpit
 from .store import Store
-from .workflow import configured_agent, dispatch, ingest, line_config, line_routes
+from .workflow import Reading, configured_agent, dispatch, ingest, line_config, line_routes
 
 
 DEMO_INBOX = Path(__file__).resolve().parents[1] / "examples" / "inbox"
+GEMINI_INBOX = DEMO_INBOX.with_name("gemini-inbox")
 MAIL_TEXT_LIMIT = 60_000
 DEMO_SOURCE_LIMIT = 16_000
 UPLOAD_TYPES = {".eml", ".txt"}
@@ -43,11 +44,41 @@ def source_header(mail: Mail) -> dict:
     return {"id": mail.identifier, "subject": mail.subject, "sender": mail.sender, "available": True}
 
 
-def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> dict:
-    drafts = list(build_digests(store.unqueued()))
-    history = store.delivery_history()
+def selected_email_ids(value) -> tuple[str, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 30 or any(
+        not isinstance(item, str) or not item or "\x00" in item or len(item) > 998 for item in value
+    ):
+        raise ValueError("เลือกอีเมลตัวอย่าง 1–30 ฉบับ")
+    return tuple(dict.fromkeys(value))
+
+
+def reading_payload(reading: Reading) -> dict:
+    result = reading.extraction
+    return {
+        "id": reading.email_id,
+        "method": result.method if result else None,
+        "relevant": result.relevant if result else None,
+        "appointments": [
+            {"name": item.name, "position": item.position,
+             "starts_at": item.starts_at.isoformat(timespec="minutes"), "source_quote": item.source_quote}
+            for item in result.interviews
+        ] if result else [],
+        "reviews": result.reviews if result else [],
+        "error": reading.error,
+        "gemini_calls": reading.gemini_calls,
+        "already_saved": reading.already_saved,
+    }
+
+
+def dashboard_state(
+    store: Store, routes: Routes, *, line_configured: bool, email_ids: tuple[str, ...] | None = None,
+) -> dict:
+    drafts = list(build_digests(store.unqueued(email_ids)))
+    history = store.delivery_history(email_ids)
     pending = [delivery for delivery, _ in history if delivery.sent_at is None]
-    sources = [dict(row) | {"available": bool(row["available"])} for row in store.sources()]
+    scope = set(email_ids) if email_ids is not None else None
+    sources = [dict(row) | {"available": bool(row["available"])} for row in store.sources()
+               if scope is None or row["id"] in scope]
     sources_by_row = {}
     sources_by_delivery = defaultdict(set)
     for row in store.interview_sources():
@@ -86,7 +117,7 @@ def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> d
     sent_count = len(history) - len(pending)
     return {
         "messages": messages,
-        "reviews": [dict(row) for row in store.pending_reviews()],
+        "reviews": [dict(row) for row in store.pending_reviews() if scope is None or row["email_id"] in scope],
         "sources": sources,
         "emails": len(sources),
         "appointments": sum(message["appointments"] for message in messages),
@@ -97,6 +128,7 @@ def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> d
         "destinations_ready": destinations_ready,
         "can_send": bool(waiting_count and line_configured and destinations_ready),
         "preview_version": preview_version(drafts, pending, routes),
+        "email_ids": email_ids,
     }
 
 
@@ -105,6 +137,7 @@ def create_app(
     *,
     mailpit_url: str | None = "http://127.0.0.1:8025",
     demo_inbox: Path = DEMO_INBOX,
+    gemini_inbox: Path = GEMINI_INBOX,
     database_url: str | None = None,
     dashboard_password: str = "",
     hosted: bool = False,
@@ -133,6 +166,10 @@ def create_app(
         write_token = token_urlsafe(24)
     lock = Lock()
 
+    def example_catalog() -> dict[str, tuple[Mail, bool]]:
+        return {mail.identifier: (mail, prose) for directory, prose in ((demo_inbox, False), (gemini_inbox, True))
+                for mail in read_files(directory)}
+
     @contextmanager
     def open_store():
         if g.demo_only:
@@ -142,7 +179,7 @@ def create_app(
             with closing(Store(database, database_url=database_url)) as store:
                 yield store
 
-    def state(store: Store) -> dict:
+    def state(store: Store, email_ids: tuple[str, ...] | None = None) -> dict:
         required = []
         if hosted and not database_url:
             required.append("DATABASE_URL")
@@ -161,6 +198,7 @@ def create_app(
         return dashboard_state(
             store, Routes({}, "") if g.demo_only else routes,
             line_configured=not g.demo_only and not required and not invalid_routes,
+            email_ids=email_ids,
         ) | {
             "demo_only": g.demo_only,
             "hosted": hosted,
@@ -228,9 +266,10 @@ def create_app(
     def get_state():
         if g.demo_only or request.args.get("originals") == "1":
             return jsonify(inbox={
-                "sources": [source_header(mail) for mail in read_files(demo_inbox)],
+                "sources": [source_header(mail) | {"free_form": prose} for mail, prose in example_catalog().values()],
                 "demo_only": g.demo_only,
                 "mailpit_available": bool(mailpit_url) and not g.demo_only,
+                "gemini_available": not g.demo_only and bool(os.getenv("GEMINI_API_KEY", "").strip()),
             }, token=g.write_token)
         with lock, open_store() as store:
             store.restore_missing_sources(read_files(demo_inbox))
@@ -242,9 +281,10 @@ def create_app(
         if not email_id or "\x00" in email_id:
             return jsonify(error="เลือกอีเมลต้นทางก่อนเปิดดู"), 400
         if g.demo_only or request.args.get("originals") == "1":
-            mail = next((item for item in read_files(demo_inbox) if item.identifier == email_id), None)
-            if mail is None:
+            example = example_catalog().get(email_id)
+            if example is None:
                 return jsonify(error="ไม่พบอีเมลต้นฉบับในชุดเดโม"), 404
+            mail, _ = example
             return jsonify(source=source_preview(source_header(mail) | {"body": mail.display_body()}))
         with open_store() as store:
             source = store.source(email_id)
@@ -258,12 +298,13 @@ def create_app(
     @app.post("/api/import")
     def import_email():
         source = request.form.get("source")
-        if source not in {"demo", "mailpit", "upload", "text"}:
+        if source not in {"demo", "selected", "mailpit", "upload", "text"}:
             return jsonify(error="เลือกแหล่งอีเมลก่อนประมวลผล"), 400
         if source == "mailpit" and (g.demo_only or not mailpit_url):
             return jsonify(error="เปิดลิงก์ส่วนตัวและตั้ง MAILPIT_URL ก่อนอ่านจาก Mailpit"), 409
 
         messages = []
+        email_ids = None
         if source == "upload":
             uploaded = request.files.getlist("emails")
             if not 1 <= len(uploaded) <= 30 or any(
@@ -289,27 +330,37 @@ def create_app(
                 return jsonify(error="วางเนื้อหาอีเมลในช่องข้อความ"), 400
         elif source == "demo":
             messages = read_files(demo_inbox)
+        elif source == "selected":
+            try:
+                email_ids = selected_email_ids(request.form.getlist("email_id"))
+                catalog = example_catalog()
+                messages = [catalog[email_id][0] for email_id in email_ids]
+            except (ValueError, KeyError):
+                return jsonify(error="เลือกอีเมลจากชุดตัวอย่าง 1–30 ฉบับ"), 400
 
         guard = nullcontext() if g.demo_only else lock
         agent_context = nullcontext() if g.demo_only else configured_agent()
+        readings = []
         with guard, open_store() as store, agent_context as agent:
             try:
                 if source == "mailpit":
                     with httpx.Client(base_url=mailpit_url, timeout=10) as inbox:
-                        result = ingest(store, read_mailpit(inbox), agent)
+                        result = ingest(store, read_mailpit(inbox), agent, readings=readings)
                 else:
-                    result = ingest(store, messages, agent)
+                    result = ingest(store, messages, agent, readings=readings, reread=source == "selected")
             except httpx.HTTPError:
                 return jsonify(error="อ่าน Mailpit ไม่สำเร็จ ตรวจว่าเปิดกล่องทดสอบแล้ว"), 502
             except (OSError, ValueError):
                 return jsonify(error="อ่านอีเมลชุดนี้ไม่สำเร็จ ตรวจรูปแบบไฟล์แล้วลองอีกครั้ง"), 400
             response = {
-                "state": state(store),
+                "state": state(store, email_ids),
+                "readings": [reading_payload(reading) for reading in readings],
                 "result": {
                     "processed": result.processed,
                     "duplicates": result.duplicates,
                     "ignored": result.ignored,
                     "deferred": result.deferred,
+                    "gemini_calls": sum(reading.gemini_calls for reading in readings),
                 },
             }
             if g.demo_only and source in {"upload", "text"}:
@@ -326,9 +377,13 @@ def create_app(
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("preview_version"), str):
             return jsonify(error="เปิดตัวอย่างสรุปล่าสุดก่อนส่ง"), 400
+        try:
+            email_ids = selected_email_ids(payload["email_ids"]) if payload.get("email_ids") is not None else None
+        except ValueError:
+            return jsonify(error="เลือกอีเมลใหม่ก่อนส่ง"), 400
 
         with lock, open_store() as store:
-            current = state(store)
+            current = state(store, email_ids)
             if payload["preview_version"] != current["preview_version"]:
                 return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=current), 409
             if not current["can_send"]:
@@ -340,10 +395,10 @@ def create_app(
                 with httpx.Client(timeout=15) as client:
                     sent, failed = dispatch(
                         store, routes, LineClient(client, token), payload["preview_version"],
-                        errors=errors,
+                        errors=errors, email_ids=email_ids,
                     )
             except PreviewChanged:
-                return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=state(store)), 409
-            return jsonify(state=state(store), sent=sent, failed=failed, errors=errors)
+                return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=state(store, email_ids)), 409
+            return jsonify(state=state(store, email_ids), sent=sent, failed=failed, errors=errors)
 
     return app

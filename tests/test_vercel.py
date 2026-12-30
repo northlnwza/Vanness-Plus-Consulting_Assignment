@@ -30,7 +30,8 @@ class HostedDashboardTests(unittest.TestCase):
                 initial = client.get("/api/state").get_json()
                 self.assertNotIn("state", initial)
                 sources = initial["inbox"]["sources"]
-                self.assertEqual(len(sources), 25)
+                self.assertEqual(len(sources), 30)
+                self.assertEqual(sum(item["free_form"] for item in sources), 5)
                 self.assertNotIn("status", sources[0])
                 self.assertTrue(initial["inbox"]["demo_only"])
                 source = client.get("/api/source", query_string={"id": sources[0]["id"]}).get_json()["source"]
@@ -94,7 +95,7 @@ class HostedDashboardTests(unittest.TestCase):
                 self.assertNotIn("WWW-Authenticate", page.headers)
             sample = public.get("/api/state").get_json()
             self.assertTrue(sample["inbox"]["demo_only"])
-            self.assertEqual(len(sample["inbox"]["sources"]), 25)
+            self.assertEqual(len(sample["inbox"]["sources"]), 30)
             blocked = public.post(
                 "/api/send", json={},
                 headers={"X-Dashboard-Token": sample["token"]},
@@ -133,7 +134,7 @@ class HostedDashboardTests(unittest.TestCase):
 
             original_view = private.get("/api/state?originals=1").get_json()
             self.assertNotIn("state", original_view)
-            self.assertEqual(len(original_view["inbox"]["sources"]), 25)
+            self.assertEqual(len(original_view["inbox"]["sources"]), 30)
             demo_view = private.get("/api/state?preview=1").get_json()
             self.assertTrue(demo_view["inbox"]["demo_only"])
             self.assertEqual(demo_view["token"], sample["token"])
@@ -165,7 +166,7 @@ class HostedDashboardTests(unittest.TestCase):
             email_id = pasted["state"]["messages"][0]["source_ids"][0]
             self.assertEqual(pasted["source_previews"][email_id]["body"], text)
             self.assertEqual(client.get("/api/source", query_string={"id": email_id}).status_code, 404)
-            self.assertEqual(len(client.get("/api/state").get_json()["inbox"]["sources"]), 25)
+            self.assertEqual(len(client.get("/api/state").get_json()["inbox"]["sources"]), 30)
 
 
 if __name__ == "__main__":

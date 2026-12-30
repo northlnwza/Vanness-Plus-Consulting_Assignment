@@ -1,27 +1,27 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const embeddedPreview = byId("embedded-preview");
+const form = byId("source-form");
 const model = {
+  inbox: null,
   state: null,
   token: "",
-  selected: "",
-  sourceId: "",
-  sourceScope: null,
-  sourcePreviews: new Map(),
-  filter: "all",
-  view: "sources",
   live: new URLSearchParams(window.location.search).get("mode") === "live",
   busy: "",
+  sourceId: "",
+  selected: new Set(),
+  readings: new Map(),
+  previews: new Map(),
+  geminiCalls: 0,
 };
-const sourceForm = byId("source-form");
+const dateFormat = new Intl.DateTimeFormat("th-TH-u-ca-gregory", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok",
+});
+const importLabels = {
+  demo: "ประมวลผลที่เลือก", mailpit: "อ่าน Mailpit", upload: "อ่านไฟล์อีเมล", text: "อ่านข้อความ",
+};
+const methods = { html_table: "Python · ตาราง", labeled_text: "Python · ฟิลด์", ai: "Gemini · ข้อความอิสระ" };
 const statuses = { ready: "รอส่ง", queued: "อยู่ในคิว", sent: "ส่งแล้ว" };
-const sourceStatuses = { processed: "อ่านแล้ว", needs_review: "รอตรวจ", ignored: "ข้าม", deferred: "รอประมวลผล" };
-const importLabels = { demo: "อ่านอีเมลทั้งหมด", mailpit: "อ่าน Mailpit", upload: "อ่านไฟล์อีเมล", text: "อ่านข้อความ" };
-
-function hasResults() {
-  return Array.isArray(model.state?.messages);
-}
 
 function node(tag, className, value) {
   const element = document.createElement(tag);
@@ -42,166 +42,109 @@ async function getJson(path, options) {
   if (!model.live) url.searchParams.set("preview", "1");
   const response = await fetch(url, options);
   const data = await response.json().catch(() => ({}));
-  if (data.state) {
-    const previous = model.state?.messages?.find((item) => item.id === model.selected);
-    model.state = data.state;
-    model.sourcePreviews = new Map(Object.entries(data.source_previews || {}));
-    if (previous && !model.state.messages.some((item) => item.id === model.selected)) {
-      model.selected = model.state.messages.find((item) => item.position === previous.position)?.id || "";
-    }
-  }
-  if (data.inbox) model.state = data.inbox;
+  if (data.inbox) model.inbox = data.inbox;
   if (data.token) model.token = data.token;
+  if (data.state) model.state = data.state;
+  if (data.readings) {
+    model.readings = new Map(data.readings.map((reading) => [reading.id, reading]));
+    model.geminiCalls = data.result.gemini_calls;
+  }
+  if (data.source_previews) {
+    for (const [id, preview] of Object.entries(data.source_previews)) model.previews.set(id, preview);
+  }
   if (!response.ok) throw new Error(data.error || "ติดต่อเซิร์ฟเวอร์ไม่สำเร็จ");
   return data;
 }
 
-function visibleMessages() {
-  const search = byId("search").value.trim().toLocaleLowerCase();
-  return (model.state?.messages || []).filter((item) => {
-    const matchesFilter = model.filter === "all" || (model.filter === "sent" ? item.status === "sent" : item.status !== "sent");
-    return matchesFilter && item.text.toLocaleLowerCase().includes(search);
-  });
+function sourceMode() {
+  return form.elements.source.value;
+}
+
+function activeSources() {
+  if (sourceMode() === "demo") return model.inbox?.sources || [];
+  return (model.state?.sources || []).filter((item) => model.readings.has(item.id));
 }
 
 function visibleSources() {
   const search = byId("search").value.trim().toLocaleLowerCase();
-  return (model.state?.sources || []).filter((item) => {
-    return (!model.sourceScope || model.sourceScope.has(item.id))
-      && [item.subject, item.sender, item.id].some((value) => value.toLocaleLowerCase().includes(search));
-  });
+  const freeFormOnly = sourceMode() === "demo" && byId("source-filter").value === "free-form";
+  return activeSources().filter((item) => (!freeFormOnly || item.free_form)
+    && [item.subject, item.sender].some((value) => value.toLocaleLowerCase().includes(search)));
 }
 
 function sourceTitle(item) {
-  return item.subject || (item.available ? "ข้อความไม่มีหัวข้อ" : "อีเมลที่นำเข้าไว้");
+  return item.subject || "อีเมลไม่มีหัวข้อ";
 }
 
-function showView(view, ids = null) {
-  model.view = view;
-  model.sourceScope = ids ? new Set(ids) : null;
-  byId("search").value = "";
-  render();
+function showSourceOptions(open) {
+  byId("source-options").hidden = !open;
+  byId("source-toggle").setAttribute("aria-expanded", String(open));
 }
 
-function renderSourceList(list, sources) {
+function renderSourceList() {
+  const list = byId("source-list");
+  const scrollTop = list.scrollTop;
+  const sources = visibleSources();
   if (!sources.some((item) => item.id === model.sourceId)) model.sourceId = sources[0]?.id || "";
+  list.replaceChildren();
+  byId("selection-tools").hidden = sourceMode() !== "demo";
+  byId("select-visible").disabled = !!model.busy || !sources.length;
+  byId("select-visible").textContent = sources.length && sources.every((item) => model.selected.has(item.id))
+    ? "ยกเลิกรายการที่แสดง" : "เลือกรายการที่แสดง";
+
+  if (!sources.length) {
+    list.append(node("p", "empty", model.inbox ? "ไม่มีอีเมลในรายการนี้" : "กำลังโหลดอีเมล…"));
+    return;
+  }
   for (const item of sources) {
-    const row = node("button", "summary");
-    row.type = "button";
-    row.setAttribute("aria-pressed", String(item.id === model.sourceId));
-    const content = node("span", "role-text");
-    content.append(node("strong", "role-title", sourceTitle(item)), node("span", "role-count mail-sender", item.sender || item.id));
-    row.append(content);
-    if (item.status) row.append(node("span", "tag " + item.status, sourceStatuses[item.status]));
-    row.addEventListener("click", () => {
+    const row = node("div", "source-row");
+    row.classList.toggle("active", item.id === model.sourceId);
+    if (sourceMode() === "demo") {
+      const checkbox = node("input", "source-check");
+      checkbox.type = "checkbox";
+      checkbox.value = item.id;
+      checkbox.checked = model.selected.has(item.id);
+      checkbox.disabled = !!model.busy;
+      checkbox.setAttribute("aria-label", "เลือก " + sourceTitle(item));
+      checkbox.addEventListener("change", () => {
+        if (checkbox.checked) model.selected.add(item.id);
+        else model.selected.delete(item.id);
+        model.sourceId = item.id;
+        render();
+        Array.from(list.querySelectorAll("input")).find((input) => input.value === item.id)?.focus({ preventScroll: true });
+      });
+      row.append(checkbox);
+    }
+    const open = node("button", "open-source");
+    open.type = "button";
+    open.setAttribute("aria-pressed", String(item.id === model.sourceId));
+    open.append(node("strong", "", sourceTitle(item)));
+    if (item.free_form) open.append(node("small", "sample-format", "ข้อความอิสระ"));
+    open.addEventListener("click", () => {
       model.sourceId = item.id;
       render();
       list.querySelector('button[aria-pressed="true"]')?.focus({ preventScroll: true });
     });
+    row.append(open);
     list.append(row);
   }
-  if (!sources.length) list.append(node("p", "empty", model.state ? "ไม่พบอีเมลต้นทาง" : "กำลังโหลดอีเมล…"));
-}
-
-function renderList() {
-  const reviews = model.state?.reviews || [];
-  const reviewView = model.view === "reviews";
-  const sourceView = model.view === "sources";
-  const messages = sourceView || reviewView ? [] : visibleMessages();
-  const sources = sourceView ? visibleSources() : [];
-  byId("search-field").hidden = reviewView;
-  byId("filters").hidden = reviewView || sourceView;
-  byId("source-scope").hidden = !sourceView || !model.sourceScope;
-  const searchLabel = sourceView ? "ค้นหาหัวข้อหรือผู้ส่ง" : "ค้นหาตำแหน่งหรือผู้สมัคร";
-  byId("search").placeholder = searchLabel;
-  byId("search").setAttribute("aria-label", searchLabel);
-  byId("list-heading").textContent = reviewView ? "รายการรอตรวจ" : sourceView ? "อีเมล" : "สรุปตามตำแหน่ง";
-  byId("list-count").hidden = !hasResults();
-  byId("list-count").textContent = reviewView ? reviews.length : sourceView ? sources.length : messages.length;
-  const reviewsCount = byId("review-count");
-  reviewsCount.textContent = reviews.length;
-  reviewsCount.hidden = !reviews.length;
-  const list = byId("summaries");
-  list.replaceChildren();
-
-  if (sourceView) {
-    renderSourceList(list, sources);
-    return;
-  }
-  if (reviewView) {
-    for (const review of reviews) {
-      const row = node("div", "review-row", review.reason);
-      row.append(node("small", "", review.email_id));
-      if (model.state.sources?.some((item) => item.id === review.email_id)) {
-        const sourceButton = node("button", "text-button", "ดูอีเมลต้นทาง");
-        sourceButton.type = "button";
-        sourceButton.addEventListener("click", () => showView("sources", [review.email_id]));
-        row.append(sourceButton);
-      }
-      list.append(row);
-    }
-    if (!reviews.length) list.append(node("p", "empty", "ไม่มีรายการรอตรวจ"));
-    return;
-  }
-
-  if (!messages.some((item) => item.id === model.selected)) {
-    model.selected = messages[0]?.id || "";
-  }
-  for (const [index, item] of messages.entries()) {
-    const row = node("button", "summary");
-    row.type = "button";
-    row.setAttribute("aria-pressed", String(item.id === model.selected));
-    const initials = item.position.split(/\s+/).slice(0, 2).map((word) => word.charAt(0)).join("");
-    const role = node("span", "role-text");
-    role.append(node("strong", "role-title", item.position), node("span", "role-count", item.appointments + " นัด"));
-    const chevron = node("span", "chevron", "›");
-    chevron.setAttribute("aria-hidden", "true");
-    row.append(node("span", "role-icon tone-" + (index % 6), initials), role,
-      node("span", "tag " + item.status, statuses[item.status]), chevron);
-    row.addEventListener("click", () => {
-      model.selected = item.id;
-      render();
-      const selected = list.querySelector('button[aria-pressed="true"]');
-      if (selected) selected.focus({ preventScroll: true });
-    });
-    list.append(row);
-  }
-  if (!messages.length) {
-    list.append(node("p", "empty", model.state?.messages?.length
-      ? "ไม่พบสรุปตามเงื่อนไขที่เลือก"
-      : "เลือกแหล่งอีเมลเพื่อสร้างสรุป"));
-  }
-}
-
-function renderPreview() {
-  const messages = model.state?.messages || [];
-  const item = messages.find((message) => message.id === model.selected);
-  let recipient = "เลือกสรุปเพื่อดูข้อความ";
-  if (item && model.state.demo_only) recipient = "ตัวอย่างข้อความ";
-  else if (item) recipient = item.recipient ? "ถึง " + item.recipient : "กำหนดผู้รับใน LINE ก่อนส่ง";
-  byId("preview-recipient").textContent = recipient;
-  byId("preview-text").textContent = item?.text || "สรุปข้อความจะปรากฏที่นี่หลังอ่านอีเมล";
-  byId("preview-index").textContent = item ? (messages.indexOf(item) + 1) + " / " + messages.length : "";
-  const count = item?.source_ids?.length || 0;
-  const sourceButton = byId("related-sources");
-  sourceButton.hidden = !count;
-  sourceButton.textContent = "ดูอีเมลต้นทาง " + count + " ฉบับ";
+  list.scrollTop = scrollTop;
 }
 
 function renderSourcePreview() {
-  const item = model.state?.sources?.find((source) => source.id === model.sourceId);
+  const item = activeSources().find((source) => source.id === model.sourceId);
   const sender = byId("email-preview-sender");
+  const body = byId("email-preview-body");
+  const hint = byId("email-preview-hint");
   byId("email-preview-heading").textContent = item ? sourceTitle(item) : "เลือกอีเมลเพื่อเปิดอ่าน";
   sender.textContent = item?.sender ? "จาก " + item.sender : "";
   sender.hidden = !sender.textContent;
-  const body = byId("email-preview-body");
-  const hint = byId("email-preview-hint");
   hint.hidden = true;
   if (!item || !item.available) {
-    body.textContent = item ? "นำเข้าอีเมลฉบับเดิมอีกครั้งเพื่อเปิดอ่าน" : "ข้อความต้นทางจะแสดงที่นี่";
+    body.textContent = item ? "อัปโหลดไฟล์ต้นฉบับเพื่อเปิดอ่าน" : "ข้อความต้นฉบับจะแสดงที่นี่";
     return;
   }
-  const previews = model.sourcePreviews;
+  const previews = model.previews;
   const preview = previews.get(item.id);
   if (preview && !preview.loading) {
     body.textContent = preview.error || preview.body || "อีเมลฉบับนี้ไม่มีข้อความ";
@@ -209,107 +152,147 @@ function renderSourcePreview() {
     return;
   }
   body.textContent = "กำลังเปิดอีเมล…";
-  if (!preview) {
-    previews.set(item.id, { loading: true });
-    const query = new URLSearchParams({ id: item.id });
-    if (!hasResults()) query.set("originals", "1");
-    getJson("/api/source?" + query)
-      .then(({ source }) => previews.set(item.id, source))
-      .catch((error) => previews.set(item.id, { error: error.message }))
-      .finally(() => {
-        if (model.view === "sources" && model.sourceId === item.id && model.sourcePreviews === previews) {
-          renderSourcePreview();
-        }
-      });
+  if (preview) return;
+  previews.set(item.id, { loading: true });
+  const query = new URLSearchParams({ id: item.id });
+  if (sourceMode() === "demo") query.set("originals", "1");
+  getJson("/api/source?" + query)
+    .then(({ source }) => previews.set(item.id, source))
+    .catch((error) => previews.set(item.id, { error: error.message }))
+    .finally(() => {
+      if (model.sourceId === item.id && model.previews === previews) renderSourcePreview();
+    });
+}
+
+function reasonText(reason) {
+  return reason.replace(/^Row (\d+): /, "รายการที่ $1 · ")
+    .replace("Missing interview date or time", "วันหรือเวลานัดไม่ครบ")
+    .replace("AI fields could not be verified against the email body", "ตรวจยืนยันข้อมูลกับต้นฉบับไม่ได้");
+}
+
+function renderAnalysis() {
+  const panel = byId("analysis-panel");
+  panel.hidden = !model.state;
+  if (!model.state) return;
+  byId("run-stats").textContent = "อีเมลรอบนี้ " + model.readings.size + " ฉบับ · Gemini " + model.geminiCalls + " ครั้ง";
+  const content = byId("analysis-content");
+  content.replaceChildren();
+  const reading = model.readings.get(model.sourceId);
+  if (!reading) {
+    content.append(node("p", "hint", "เลือกอีเมลที่ประมวลผลแล้วเพื่อดูผลของฉบับนั้น"));
+    return;
   }
+  const method = methods[reading.method] || (reading.gemini_calls ? methods.ai
+    : reading.error ? "ข้อความอิสระ"
+    : reading.already_saved ? "ใช้ผลที่บันทึกไว้" : "อีเมลทั่วไป");
+  const route = node("div", "reading-route");
+  route.append(node("strong", "", method), node("small", "", "Gemini " + reading.gemini_calls + " ครั้ง"));
+  content.append(route);
+  if (reading.already_saved && reading.method) {
+    content.append(node("p", "hint", "คิว LINE ใช้รายการที่บันทึกจากรอบก่อน"));
+  }
+  if (reading.error) {
+    let message = reading.error;
+    if (message.includes("GEMINI_API_KEY")) {
+      message = model.state.demo_only ? "เปิดลิงก์ส่วนตัวเพื่อประมวลผลด้วย Gemini" : "ตั้ง GEMINI_API_KEY สำหรับเซิร์ฟเวอร์นี้";
+    }
+    content.append(node("p", "review-note", message));
+  }
+  for (const reason of reading.reviews) content.append(node("p", "review-note", reasonText(reason)));
+  if (reading.relevant === false) content.append(node("p", "hint", "ข้ามอีเมลฉบับนี้ตามหัวข้อ"));
+  for (const appointment of reading.appointments) {
+    const card = node("article", "appointment");
+    card.append(node("h3", "", appointment.name), node("p", "", appointment.position),
+      node("p", "appointment-time", dateFormat.format(new Date(appointment.starts_at))));
+    if (appointment.source_quote) {
+      card.append(node("small", "", "ข้อความอ้างอิง"), node("blockquote", "", appointment.source_quote));
+    }
+    content.append(card);
+  }
+}
+
+function selectionChanged() {
+  const scope = model.state?.email_ids;
+  return !!scope && (scope.length !== model.selected.size || scope.some((id) => !model.selected.has(id)));
+}
+
+function renderLine() {
+  byId("line-preview").hidden = !model.state;
+  if (!model.state) return;
+  const state = model.state;
+  const list = byId("line-messages");
+  list.replaceChildren();
+  for (const message of state.messages) {
+    const card = node("article", "line-message");
+    card.classList.toggle("related", message.source_ids.includes(model.sourceId));
+    const heading = node("header", "message-heading");
+    heading.append(node("h3", "", message.position), node("span", "tag " + message.status, statuses[message.status]));
+    card.append(heading);
+    if (message.recipient) card.append(node("small", "", "ถึง " + message.recipient));
+    card.append(node("pre", "", message.text));
+    list.append(card);
+  }
+  if (!state.messages.length) list.append(node("p", "empty", "ยังไม่มีนัดที่พร้อมทำสรุป"));
+  let text = "";
+  if (state.demo_only) text = "เปิดลิงก์ส่วนตัวเพื่อส่ง LINE";
+  else if (state.setup_required?.length) text = "ตั้งค่า " + state.setup_required.join(", ");
+  else if (state.invalid_line_routes || (state.waiting && !state.destinations_ready)) text = "ตรวจค่าผู้รับ LINE ของแต่ละตำแหน่ง";
+  else if (selectionChanged()) text = "ประมวลผลรายการที่เลือกก่อนส่ง";
+  else if (state.waiting) text = "ส่งตามข้อความและผู้รับที่แสดง";
+  else if (state.sent) text = "ส่งแล้ว " + state.sent + " ข้อความ";
+  byId("send-detail").textContent = text;
+  const button = byId("send-button");
+  button.disabled = !!model.busy || !state.can_send || selectionChanged();
+  button.textContent = model.busy === "send" ? "กำลังส่ง…"
+    : state.waiting ? "ส่ง LINE · " + state.waiting + " ข้อความ" : "ส่ง LINE";
 }
 
 function renderActions() {
-  const state = model.state;
-  const mailpit = sourceForm.querySelector('[value="mailpit"]');
-  mailpit.disabled = state?.mailpit_available === false || !!embeddedPreview;
-  sourceForm.querySelector('[value="upload"]').disabled = !!embeddedPreview;
-  sourceForm.querySelector('[value="text"]').disabled = !!embeddedPreview;
-  if (sourceForm.querySelector('input[name="source"]:checked')?.disabled) {
-    sourceForm.elements.source.value = "demo";
+  const inbox = model.inbox;
+  const mailpit = form.querySelector('[value="mailpit"]');
+  if (mailpit.checked && !inbox?.mailpit_available) form.elements.source.value = "demo";
+  for (const input of form.querySelectorAll('input[name="source"]')) {
+    input.disabled = !!model.busy || (input === mailpit && !inbox?.mailpit_available);
   }
-  const source = sourceForm.elements.source.value;
+  const source = sourceMode();
   byId("upload-field").hidden = source !== "upload";
   byId("text-field").hidden = source !== "text";
-  byId("demo-input-hint").hidden = !state?.demo_only || !["upload", "text"].includes(source);
-  const importButton = byId("import-button");
-  importButton.textContent = model.busy === "import" ? "กำลังอ่านอีเมล…" : importLabels[source];
-  importButton.disabled = !model.token || !!model.busy
+  const hint = byId("gemini-hint");
+  const needsGemini = source === "demo" && inbox?.sources.some((item) => item.free_form && model.selected.has(item.id));
+  hint.hidden = !needsGemini || !!inbox.gemini_available;
+  hint.textContent = inbox?.demo_only ? "ใช้ลิงก์ส่วนตัวเพื่อทดสอบ Gemini API" : "เพิ่ม GEMINI_API_KEY เพื่ออ่านตัวอย่างข้อความอิสระ";
+  const button = byId("import-button");
+  button.textContent = model.busy === "import" ? "กำลังประมวลผล…"
+    : importLabels[source] + (source === "demo" && model.selected.size ? " · " + model.selected.size + " ฉบับ" : "");
+  button.disabled = !model.token || !!model.busy
+    || (source === "demo" && !model.selected.size)
     || (source === "upload" && !byId("emails").files.length)
     || (source === "text" && !byId("email-text").value.trim());
-  byId("restart-button").hidden = !hasResults() || !!embeddedPreview;
+  byId("restart-button").hidden = !model.state;
   byId("restart-button").disabled = !!model.busy;
-  const sendButton = byId("send-button");
-  sendButton.disabled = !!model.busy || !state?.can_send;
-  sendButton.firstElementChild.textContent = model.busy === "send" ? "กำลังส่ง…" : "Final · ส่ง LINE";
-  byId("send-heading").textContent = state?.waiting
-    ? state.waiting + " ข้อความรอส่ง"
-    : state?.sent ? "ส่งแล้ว " + state.sent + " ข้อความ" : "ยังไม่มีข้อความรอส่ง";
-  let detail = "ตรวจตัวอย่างข้อความก่อนกดส่ง";
-  if (embeddedPreview) detail = "เปิดหน้าเว็บจากเซิร์ฟเวอร์เพื่อส่ง LINE";
-  else if (state?.demo_only) detail = "เปิดลิงก์ส่วนตัวเพื่อทดลองส่ง LINE จริง";
-  else if (state?.setup_required?.length) {
-    detail = "ตั้งค่า " + state.setup_required.join(", ");
-    if (state.hosted) detail += " ใน Vercel Production แล้ว Redeploy";
-  } else if (state?.invalid_line_routes) detail = "ตรวจรูปแบบ JSON ใน LINE_ROLE_ROUTES";
-  else if (state && !state.line_configured) detail = "ตั้งค่า LINE token และผู้รับใน environment";
-  else if (state?.waiting && !state.destinations_ready) detail = "ตรวจค่าปลายทาง LINE ของรายการรอส่ง";
-  else if (state?.can_send) detail = "ปุ่ม Final ส่งทุกข้อความที่รอส่ง";
-  else if (state?.sent) detail = "นำเข้าเมลใหม่เพื่อสร้างสรุปรอบถัดไป";
-  byId("send-detail").textContent = detail;
 }
 
 function render() {
-  const state = model.state;
-  const inboxOnly = !hasResults();
-  byId("dashboard").classList.toggle("inbox-only", inboxOnly);
-  byId("result-navigation").hidden = inboxOnly;
-  byId("result-stats").hidden = inboxOnly;
-  byId("result-timezone").hidden = inboxOnly;
-  byId("page-title").textContent = inboxOnly ? "อีเมลต้นฉบับ" : "สรุปนัดสัมภาษณ์";
-  byId("email-count").textContent = state?.emails ?? "—";
-  byId("appointment-count").textContent = state?.appointments ?? "—";
-  byId("position-count").textContent = state?.positions ?? "—";
-  byId("waiting-count").textContent = state?.waiting ?? "—";
-  byId("connection").classList.toggle("ready", !!state?.line_configured);
-  byId("line-status").textContent = embeddedPreview
-    ? "พรีวิวจากไฟล์"
-    : state?.demo_only ? "โหมดเดโม"
-      : state?.line_configured ? "ตั้งค่าแล้ว" : state ? "รอตั้งค่า" : "กำลังโหลดการตั้งค่า";
-  for (const button of document.querySelectorAll("[data-view]")) {
-    const selected = button.dataset.view === model.view;
-    button.classList.toggle("chosen", selected);
-    button.setAttribute("aria-pressed", String(selected));
-  }
-  for (const button of document.querySelectorAll("[data-filter]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.filter === model.filter));
-  }
-  renderList();
-  const sourceView = model.view === "sources";
-  byId("line-preview").hidden = inboxOnly || sourceView;
-  byId("email-preview").hidden = !sourceView;
-  renderPreview();
-  if (sourceView) renderSourcePreview();
+  byId("dashboard").classList.toggle("inbox-only", !model.state);
+  renderSourceList();
+  renderSourcePreview();
+  renderAnalysis();
+  renderLine();
   renderActions();
 }
 
-async function runAction(kind, path, body, extraHeaders, onSuccess) {
-  if (model.busy || !model.token || embeddedPreview) return;
+async function runAction(kind, path, body, headers, onSuccess) {
+  if (model.busy || !model.token) return;
   model.busy = kind;
   notice("");
-  renderActions();
+  render();
   try {
-    const data = await getJson(path, {
+    const response = await getJson(path, {
       method: "POST",
-      headers: { "X-Dashboard-Token": model.token, ...extraHeaders },
+      headers: { "X-Dashboard-Token": model.token, ...headers },
       body,
     });
-    onSuccess(data);
+    onSuccess(response);
   } catch (error) {
     notice(error.message, "error");
   } finally {
@@ -318,18 +301,41 @@ async function runAction(kind, path, body, extraHeaders, onSuccess) {
   }
 }
 
-function showSourceOptions(open) {
-  byId("source-options").hidden = !open;
-  byId("source-toggle").setAttribute("aria-expanded", String(open));
+function clearResult() {
+  model.state = null;
+  model.readings.clear();
+  model.geminiCalls = 0;
 }
 
 byId("source-toggle").addEventListener("click", () => showSourceOptions(byId("source-options").hidden));
 byId("restart-button").addEventListener("click", () => {
   if (model.busy) return;
+  clearResult();
+  model.selected.clear();
+  model.sourceId = "";
+  model.previews = new Map();
+  form.reset();
+  byId("source-filter").value = "all";
+  byId("search").value = "";
+  showSourceOptions(false);
   notice("");
-  loadInbox().catch((error) => notice(error.message, "error")).finally(render);
+  render();
 });
-sourceForm.addEventListener("change", renderActions);
+form.addEventListener("change", (event) => {
+  if (event.target.name === "source") clearResult();
+  render();
+});
+byId("search").addEventListener("input", render);
+byId("source-filter").addEventListener("change", render);
+byId("select-visible").addEventListener("click", () => {
+  const sources = visibleSources();
+  const clear = sources.every((item) => model.selected.has(item.id));
+  for (const item of sources) {
+    if (clear) model.selected.delete(item.id);
+    else model.selected.add(item.id);
+  }
+  render();
+});
 byId("email-text").addEventListener("input", renderActions);
 byId("sample-text").addEventListener("click", () => {
   const text = byId("email-text");
@@ -338,75 +344,37 @@ byId("sample-text").addEventListener("click", () => {
   text.focus();
   renderActions();
 });
-sourceForm.addEventListener("submit", (event) => {
+form.addEventListener("submit", (event) => {
   event.preventDefault();
-  const form = new FormData(sourceForm);
-  if (form.get("source") !== "upload") form.delete("emails");
-  if (form.get("source") !== "text") {
-    form.delete("subject");
-    form.delete("text");
+  if (byId("import-button").disabled) return;
+  const source = sourceMode();
+  const body = new FormData(form);
+  if (source !== "upload") body.delete("emails");
+  if (source !== "text") {
+    body.delete("subject");
+    body.delete("text");
   }
-  runAction("import", "/api/import", form, {}, ({ result }) => {
-    model.filter = "all";
-    model.sourceScope = null;
-    model.view = model.state.messages.length ? "summaries" : "sources";
-    byId("search").value = "";
-    const counts = ["อ่านใหม่ " + result.processed + " ฉบับ"];
-    if (result.duplicates) counts.push("ซ้ำ " + result.duplicates + " ฉบับ");
-    if (result.ignored) counts.push("ข้าม " + result.ignored + " ฉบับ");
-    if (result.deferred && model.state.demo_only) {
-      counts.push("รออ่าน " + result.deferred + " ฉบับ · ลองระบุชื่อ ตำแหน่ง วันที่ และเวลาในแต่ละบรรทัด");
-    } else if (result.deferred) counts.push("รอลอง Gemini ใหม่ " + result.deferred + " ฉบับ");
-    notice(counts.join(" · "), result.deferred ? "error" : "info");
+  if (source === "demo") {
+    body.set("source", "selected");
+    for (const id of model.selected) body.append("email_id", id);
+  }
+  runAction("import", "/api/import", body, {}, () => {
+    if (!model.readings.has(model.sourceId)) model.sourceId = model.readings.keys().next().value || "";
+    if (source !== "demo") byId("search").value = "";
   });
 });
 
-byId("related-sources").addEventListener("click", () => {
-  const item = model.state?.messages?.find((message) => message.id === model.selected);
-  if (item?.source_ids?.length) showView("sources", item.source_ids);
-});
-byId("all-sources").addEventListener("click", () => showView("sources"));
-
 byId("send-button").addEventListener("click", () => {
-  if (!model.state?.can_send) return;
-  runAction("send", "/api/send", JSON.stringify({ preview_version: model.state.preview_version }), {
-    "Content-Type": "application/json",
-  }, ({ sent, failed, errors }) => {
+  if (!model.state?.can_send || selectionChanged()) return;
+  const payload = { preview_version: model.state.preview_version, email_ids: model.state.email_ids };
+  runAction("send", "/api/send", JSON.stringify(payload), { "Content-Type": "application/json" }, ({ sent, failed, errors }) => {
     if (failed) {
-      const summary = "LINE ตอบรับ " + sent + " ข้อความ · ค้าง " + failed + " ข้อความ";
-      notice(errors?.length ? summary + " · " + errors[0] : summary, "error");
+      notice("LINE ตอบรับ " + sent + " ข้อความ · ค้าง " + failed + " ข้อความ" + (errors?.length ? " · " + errors[0] : ""), "error");
     } else {
       notice("LINE ตอบรับแล้ว " + sent + " ข้อความ");
     }
   });
 });
-
-byId("search").addEventListener("input", render);
-for (const button of document.querySelectorAll("[data-filter]")) {
-  button.addEventListener("click", () => {
-    model.filter = button.dataset.filter;
-    render();
-  });
-}
-for (const button of document.querySelectorAll("[data-view]")) {
-  button.addEventListener("click", () => showView(button.dataset.view));
-}
-
-async function loadInbox() {
-  model.state = null;
-  model.token = "";
-  model.selected = "";
-  model.sourceId = "";
-  model.sourceScope = null;
-  model.sourcePreviews = new Map();
-  model.filter = "all";
-  model.view = "sources";
-  byId("search").value = "";
-  sourceForm.reset();
-  showSourceOptions(false);
-  render();
-  await getJson("/api/state?originals=1");
-}
 
 async function loadDashboard() {
   const access = new URLSearchParams(window.location.hash.slice(1)).get("access");
@@ -427,17 +395,10 @@ async function loadDashboard() {
       notice(error.message, "error");
     }
   }
-  await loadInbox();
+  await getJson("/api/state?originals=1");
 }
 
-if (embeddedPreview) {
-  model.state = JSON.parse(embeddedPreview.textContent);
-  model.view = "summaries";
-  notice("พรีวิวจากไฟล์ · คลิกตำแหน่งเพื่อดูตัวอย่างข้อความ");
-  render();
-} else {
-  window.addEventListener("hashchange", () => {
-    if (new URLSearchParams(window.location.hash.slice(1)).has("access")) window.location.reload();
-  });
-  loadDashboard().catch((error) => notice(error.message, "error")).finally(render);
-}
+window.addEventListener("hashchange", () => {
+  if (new URLSearchParams(window.location.hash.slice(1)).has("access")) window.location.reload();
+});
+loadDashboard().catch((error) => notice(error.message, "error")).finally(render);

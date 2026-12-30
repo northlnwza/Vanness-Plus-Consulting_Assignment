@@ -1,19 +1,66 @@
-from contextlib import closing, redirect_stderr
+from contextlib import closing, nullcontext, redirect_stderr
 from io import BytesIO, StringIO
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from interview_assistant.delivery import DeliveryError, Routes
-from interview_assistant.extraction import extract
+from interview_assistant.extraction import GeminiExtractor, ModelRow, extract
 from interview_assistant.mailbox import Mail
 from interview_assistant.store import Store
 from interview_assistant.web import DEMO_INBOX, create_app
 
 
 class DashboardTests(unittest.TestCase):
+    def test_selection_traces_fallback_and_sends_only_the_selected_messages(self):
+        settings = {"LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_RECIPIENT_ID": "U" + "a" * 32}
+        agent = Mock(spec=GeminiExtractor)
+        agent.extract.side_effect = lambda body: [ModelRow(
+            candidate_name="คุณพิมพ์ชนก ศรีสกุล", position="AI Engineer",
+            date_text="๑๒ ส.ค. ๒๕๖๙", time_text="๐๙:๓๐ น.", source_quote=body.strip(),
+        )]
+        selected = ["<ai-engineer-30@example.test>", "<gemini-thai-invitation@example.test>"]
+        unselected = "<ai-engineer-31@example.test>"
+        with (
+            TemporaryDirectory() as temporary,
+            patch.dict("os.environ", settings, clear=True),
+            patch("interview_assistant.web.configured_agent", side_effect=lambda: nullcontext(agent)),
+            patch("interview_assistant.web.LineClient.push", autospec=True) as push,
+        ):
+            client = create_app(Path(temporary) / "web.sqlite3").test_client()
+            headers = {"X-Dashboard-Token": client.get("/api/state?originals=1").get_json()["token"]}
+            original = client.post("/api/import", data={"source": "selected", "email_id": unselected}, headers=headers)
+            self.assertEqual(original.status_code, 200)
+            agent.extract.assert_not_called()
+
+            response = client.post("/api/import", data={"source": "selected", "email_id": selected}, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertEqual([item["method"] for item in data["readings"]], ["labeled_text", "ai"])
+            self.assertEqual(data["result"]["gemini_calls"], 1)
+            self.assertIn("12", data["readings"][1]["appointments"][0]["starts_at"])
+            self.assertIn("สัมภาษณ์", data["readings"][1]["appointments"][0]["source_quote"])
+            self.assertEqual(data["state"]["email_ids"], selected)
+            self.assertNotIn("Candidate B", data["state"]["messages"][0]["text"])
+            push.assert_not_called()
+
+            reread = client.post("/api/import", data={"source": "selected", "email_id": selected}, headers=headers).get_json()
+            self.assertEqual(reread["result"]["duplicates"], 2)
+            self.assertEqual(reread["result"]["gemini_calls"], 1)
+            self.assertEqual(reread["state"]["appointments"], 2)
+            self.assertEqual(agent.extract.call_count, 2)
+
+            approval = {"preview_version": reread["state"]["preview_version"], "email_ids": selected}
+            widened = approval | {"email_ids": [*selected, unselected]}
+            self.assertEqual(client.post("/api/send", json=widened, headers=headers).status_code, 409)
+            push.assert_not_called()
+            sent = client.post("/api/send", json=approval, headers=headers).get_json()
+            self.assertEqual(sent["sent"], 1)
+            self.assertEqual(push.call_args.args[1].text, reread["state"]["messages"][0]["text"])
+            self.assertEqual(client.get("/api/state").get_json()["state"]["waiting"], 1)
+
     def test_final_sends_only_the_reviewed_batch_and_rejects_replay(self):
         settings = {"LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_RECIPIENT_ID": "U" + "a" * 32}
         with (

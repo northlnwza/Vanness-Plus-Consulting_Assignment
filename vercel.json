@@ -3,7 +3,7 @@
   "framework": "flask",
   "functions": {
     "app.py": {
-      "includeFiles": "{interview_assistant/web_assets/**,examples/inbox/**}"
+      "includeFiles": "{interview_assistant/web_assets/**,examples/inbox/**,examples/gemini-inbox/**}"
     }
   }
 }

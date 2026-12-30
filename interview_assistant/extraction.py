@@ -79,6 +79,7 @@ class Interview:
     position: str
     starts_at: datetime
     method: str
+    source_quote: str = ""
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Extraction:
     relevant: bool
     interviews: list[Interview]
     reviews: list[str]
+    method: str | None = None
 
 
 class ModelRow(BaseModel):
@@ -285,7 +287,7 @@ def validate_row(row: ModelRow, role: str, method: str, body: str) -> Interview:
         starts_at = starts_at.astimezone(BANGKOK)
     except ValueError as exc:
         raise ValueError("Interview date or time could not be parsed") from exc
-    return Interview(name, role, starts_at, method)
+    return Interview(name, role, starts_at, method, row.source_quote)
 
 
 def extract(mail: Mail, agent: GeminiExtractor | None = None) -> Extraction:
@@ -321,7 +323,7 @@ def extract(mail: Mail, agent: GeminiExtractor | None = None) -> Extraction:
     else:
         body = text or visible_html
     if not rows:
-        return Extraction(True, [], ["No interview rows were identified"])
+        return Extraction(True, [], ["No interview rows were identified"], method)
 
     interviews, reviews = [], []
     for number, row in enumerate(rows, start=1):
@@ -330,4 +332,4 @@ def extract(mail: Mail, agent: GeminiExtractor | None = None) -> Extraction:
             interviews.append(validate_row(row, role, method, body))
         except ValueError as exc:
             reviews.append(f"Row {number}: {exc}")
-    return Extraction(True, interviews, reviews)
+    return Extraction(True, interviews, reviews, method)

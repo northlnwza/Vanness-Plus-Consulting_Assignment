@@ -211,13 +211,19 @@ class Store:
     def email_count(self) -> int:
         return self._execute("SELECT COUNT(*) AS total FROM emails").fetchone()["total"]
 
-    def unqueued(self) -> list[ScheduledRow]:
+    def unqueued(self, email_ids: tuple[str, ...] | None = None) -> list[ScheduledRow]:
+        scope = ""
+        if email_ids is not None:
+            if not email_ids:
+                return []
+            scope = "AND email_id IN (" + ", ".join("?" for _ in email_ids) + ")"
         rows = self._execute(
-            """
+            f"""
             SELECT id, position_key, position, name, starts_at
-            FROM interviews WHERE delivery_id IS NULL
+            FROM interviews WHERE delivery_id IS NULL {scope}
             ORDER BY position_key, starts_at, id
-            """
+            """,
+            email_ids or (),
         )
         return [
             ScheduledRow(row["id"], row["position_key"], row["position"], row["name"],
@@ -225,29 +231,43 @@ class Store:
             for row in rows
         ]
 
-    def pending_deliveries(self) -> list[Delivery]:
+    def pending_deliveries(self, email_ids: tuple[str, ...] | None = None) -> list[Delivery]:
+        if email_ids is not None:
+            return [delivery for delivery, _ in self.delivery_history(email_ids) if delivery.sent_at is None]
         return [
             delivery_from(row)
             for row in self._execute("SELECT * FROM deliveries WHERE sent_at IS NULL ORDER BY rowid")
         ]
 
-    def delivery_history(self) -> list[tuple[Delivery, int]]:
+    def delivery_history(self, email_ids: tuple[str, ...] | None = None) -> list[tuple[Delivery, int]]:
+        scope = ""
+        if email_ids is not None:
+            if not email_ids:
+                return []
+            placeholders = ", ".join("?" for _ in email_ids)
+            # LINE retries send the original batch, so every source must be in the selection.
+            scope = (f"HAVING SUM(CASE WHEN interviews.email_id IN ({placeholders}) THEN 1 ELSE 0 END) "
+                     "= COUNT(interviews.id) AND COUNT(interviews.id) > 0")
         rows = self._execute(
-            """
+            f"""
             SELECT deliveries.*, COUNT(interviews.id) AS appointments
             FROM deliveries LEFT JOIN interviews ON interviews.delivery_id = deliveries.retry_key
             GROUP BY deliveries.retry_key
+            {scope}
             ORDER BY deliveries.rowid
-            """
+            """,
+            email_ids or (),
         )
         return [(delivery_from(row), row["appointments"]) for row in rows]
 
-    def queue(self, routes: Routes, expected_preview: str | None = None) -> tuple[set[str], list[Delivery]]:
+    def queue(
+        self, routes: Routes, expected_preview: str | None = None, *, email_ids: tuple[str, ...] | None = None,
+    ) -> tuple[set[str], list[Delivery]]:
         missing_routes = set()
         with self._transaction(queue=True):
-            digests = list(build_digests(self.unqueued()))
+            digests = list(build_digests(self.unqueued(email_ids)))
             if expected_preview is not None:
-                current_preview = preview_version(digests, self.pending_deliveries(), routes)
+                current_preview = preview_version(digests, self.pending_deliveries(email_ids), routes)
                 if current_preview != expected_preview:
                     raise PreviewChanged
             for digest in digests:
@@ -267,7 +287,7 @@ class Store:
                     "UPDATE interviews SET delivery_id = ? WHERE id = ?",
                     ((key, row_id) for row_id in digest.row_ids),
                 )
-            deliveries = self.pending_deliveries()
+            deliveries = self.pending_deliveries(email_ids)
         return missing_routes, deliveries
 
     def begin_attempt(self, key: str) -> Delivery | None:
