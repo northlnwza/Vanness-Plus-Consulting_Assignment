@@ -11,7 +11,7 @@ from interview_assistant.web import DEMO_INBOX, create_app, dashboard_link_token
 
 
 class HostedDashboardTests(unittest.TestCase):
-    def test_public_deployment_has_demo_without_accessing_database_or_line(self):
+    def test_public_deployment_shows_originals_until_explicit_import(self):
         settings = {
             "LINE_CHANNEL_ACCESS_TOKEN": "test-token",
             "LINE_RECIPIENT_ID": "U" + "a" * 32,
@@ -23,8 +23,23 @@ class HostedDashboardTests(unittest.TestCase):
             for url in ("/", "/assets/dashboard.css", "/assets/dashboard.js"):
                 with closing(client.get(url)) as asset:
                     self.assertEqual(asset.status_code, 200)
-            initial = client.get("/api/state").get_json()
-            state = initial["state"]
+            with (
+                patch("interview_assistant.web.Store", side_effect=AssertionError("Early database access")),
+                patch("interview_assistant.web.ingest", side_effect=AssertionError("Early extraction")),
+            ):
+                initial = client.get("/api/state").get_json()
+                self.assertNotIn("state", initial)
+                sources = initial["inbox"]["sources"]
+                self.assertEqual(len(sources), 25)
+                self.assertNotIn("status", sources[0])
+                self.assertTrue(initial["inbox"]["demo_only"])
+                source = client.get("/api/source", query_string={"id": sources[0]["id"]}).get_json()["source"]
+                self.assertIn("Candidate B", source["body"])
+
+            headers = {"X-Dashboard-Token": initial["token"]}
+            response = client.post("/api/import", data={"source": "demo"}, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            state = response.get_json()["state"]
             self.assertEqual((state["emails"], state["appointments"], state["waiting"]), (25, 33, 12))
             self.assertTrue(state["demo_only"])
             self.assertFalse(state["can_send"])
@@ -32,7 +47,7 @@ class HostedDashboardTests(unittest.TestCase):
             response = client.post(
                 "/api/send",
                 json={"preview_version": state["preview_version"]},
-                headers={"X-Dashboard-Token": initial["token"]},
+                headers=headers,
             )
             self.assertEqual(response.status_code, 409)
 
@@ -78,11 +93,10 @@ class HostedDashboardTests(unittest.TestCase):
                 self.assertEqual(page.status_code, 200)
                 self.assertNotIn("WWW-Authenticate", page.headers)
             sample = public.get("/api/state").get_json()
-            self.assertTrue(sample["state"]["demo_only"])
-            self.assertFalse(sample["state"]["can_send"])
-            self.assertEqual(sample["state"]["emails"], 25)
+            self.assertTrue(sample["inbox"]["demo_only"])
+            self.assertEqual(len(sample["inbox"]["sources"]), 25)
             blocked = public.post(
-                "/api/send", json={"preview_version": sample["state"]["preview_version"]},
+                "/api/send", json={},
                 headers={"X-Dashboard-Token": sample["token"]},
             )
             self.assertEqual(blocked.status_code, 409)
@@ -107,7 +121,7 @@ class HostedDashboardTests(unittest.TestCase):
             )
             self.assertEqual(imported.status_code, 200)
             self.assertTrue(imported.get_json()["state"]["can_send"])
-            self.assertTrue(public.get("/api/state").get_json()["state"]["demo_only"])
+            self.assertTrue(public.get("/api/state").get_json()["inbox"]["demo_only"])
             pasted = private.post("/api/import", headers={"X-Dashboard-Token": live["token"]}, data={
                 "source": "text", "subject": "Private interview",
                 "text": "Candidate: Private Person\nPosition: Test Role\nDate: 2026-08-09\nTime: 09:00",
@@ -116,6 +130,20 @@ class HostedDashboardTests(unittest.TestCase):
             query = {"id": private_email["id"]}
             self.assertIn("Private Person", private.get("/api/source", query_string=query).get_json()["source"]["body"])
             self.assertEqual(public.get("/api/source", query_string=query).status_code, 404)
+
+            original_view = private.get("/api/state?originals=1").get_json()
+            self.assertNotIn("state", original_view)
+            self.assertEqual(len(original_view["inbox"]["sources"]), 25)
+            demo_view = private.get("/api/state?preview=1").get_json()
+            self.assertTrue(demo_view["inbox"]["demo_only"])
+            self.assertEqual(demo_view["token"], sample["token"])
+            demo = private.post("/api/import?preview=1", data={"source": "demo"}, headers={
+                "X-Dashboard-Token": demo_view["token"],
+            }).get_json()
+            self.assertEqual(demo["result"]["duplicates"], 0)
+            self.assertEqual(demo["state"]["appointments"], 33)
+            self.assertFalse(demo["state"]["can_send"])
+            self.assertEqual(private.get("/api/state").get_json()["state"]["appointments"], 34)
 
     def test_public_upload_and_paste_preview_only_the_submitted_emails(self):
         text = "ชื่อผู้สมัคร: ผู้สมัครทดสอบ\nตำแหน่ง: Test Role\nวันที่: ๙ ส.ค. ๒๕๖๙\nเวลา: 09:00"
@@ -137,7 +165,7 @@ class HostedDashboardTests(unittest.TestCase):
             email_id = pasted["state"]["messages"][0]["source_ids"][0]
             self.assertEqual(pasted["source_previews"][email_id]["body"], text)
             self.assertEqual(client.get("/api/source", query_string={"id": email_id}).status_code, 404)
-            self.assertEqual(client.get("/api/state").get_json()["state"]["emails"], 25)
+            self.assertEqual(len(client.get("/api/state").get_json()["inbox"]["sources"]), 25)
 
 
 if __name__ == "__main__":

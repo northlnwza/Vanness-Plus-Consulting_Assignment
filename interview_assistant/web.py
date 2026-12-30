@@ -39,6 +39,10 @@ def source_preview(source, limit: int = MAIL_TEXT_LIMIT) -> dict:
     return dict(source) | {"body": body[:limit], "truncated": len(body) > limit}
 
 
+def source_header(mail: Mail) -> dict:
+    return {"id": mail.identifier, "subject": mail.subject, "sender": mail.sender, "available": True}
+
+
 def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> dict:
     drafts = list(build_digests(store.unqueued()))
     history = store.delivery_history()
@@ -130,11 +134,9 @@ def create_app(
     lock = Lock()
 
     @contextmanager
-    def open_store(*, seed_demo: bool = True):
+    def open_store():
         if g.demo_only:
             with closing(Store(Path(":memory:"))) as store:
-                if seed_demo:
-                    ingest(store, read_files(demo_inbox), None)
                 yield store
         else:
             with closing(Store(database, database_url=database_url)) as store:
@@ -181,7 +183,7 @@ def create_app(
                 {"WWW-Authenticate": 'Basic realm="Interview Assistant", charset="UTF-8"'},
             )
         live_access = database_url and link_token and (basic_access or session.get("dashboard_access"))
-        g.demo_only = hosted and not live_access
+        g.demo_only = hosted and (not live_access or request.args.get("preview") == "1")
         g.write_token = "public-demo" if g.demo_only else write_token
         if request.method == "POST" and request.endpoint != "activate_access":
             if not compare_digest(request.headers.get("X-Dashboard-Token", "").encode(), g.write_token.encode()):
@@ -224,9 +226,14 @@ def create_app(
 
     @app.get("/api/state")
     def get_state():
-        with (nullcontext() if g.demo_only else lock), open_store() as store:
-            if not g.demo_only:
-                store.restore_missing_sources(read_files(demo_inbox))
+        if g.demo_only or request.args.get("originals") == "1":
+            return jsonify(inbox={
+                "sources": [source_header(mail) for mail in read_files(demo_inbox)],
+                "demo_only": g.demo_only,
+                "mailpit_available": bool(mailpit_url) and not g.demo_only,
+            }, token=g.write_token)
+        with lock, open_store() as store:
+            store.restore_missing_sources(read_files(demo_inbox))
             return jsonify(state=state(store), token=g.write_token)
 
     @app.get("/api/source")
@@ -234,9 +241,14 @@ def create_app(
         email_id = request.args.get("id", "")
         if not email_id or "\x00" in email_id:
             return jsonify(error="เลือกอีเมลต้นทางก่อนเปิดดู"), 400
+        if g.demo_only or request.args.get("originals") == "1":
+            mail = next((item for item in read_files(demo_inbox) if item.identifier == email_id), None)
+            if mail is None:
+                return jsonify(error="ไม่พบอีเมลต้นฉบับในชุดเดโม"), 404
+            return jsonify(source=source_preview(source_header(mail) | {"body": mail.display_body()}))
         with open_store() as store:
             source = store.source(email_id)
-            if source is None and not g.demo_only:
+            if source is None:
                 store.restore_missing_sources(read_files(demo_inbox))
                 source = store.source(email_id)
             if source is None:
@@ -280,7 +292,7 @@ def create_app(
 
         guard = nullcontext() if g.demo_only else lock
         agent_context = nullcontext() if g.demo_only else configured_agent()
-        with guard, open_store(seed_demo=False) as store, agent_context as agent:
+        with guard, open_store() as store, agent_context as agent:
             try:
                 if source == "mailpit":
                     with httpx.Client(base_url=mailpit_url, timeout=10) as inbox:

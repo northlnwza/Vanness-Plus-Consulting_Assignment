@@ -10,13 +10,18 @@ const model = {
   sourceScope: null,
   sourcePreviews: new Map(),
   filter: "all",
-  view: "summaries",
+  view: "sources",
+  live: new URLSearchParams(window.location.search).get("mode") === "live",
   busy: "",
 };
 const sourceForm = byId("source-form");
 const statuses = { ready: "รอส่ง", queued: "อยู่ในคิว", sent: "ส่งแล้ว" };
 const sourceStatuses = { processed: "อ่านแล้ว", needs_review: "รอตรวจ", ignored: "ข้าม", deferred: "รอประมวลผล" };
-const importLabels = { demo: "โหลดชุดเดโม", mailpit: "อ่าน Mailpit", upload: "อ่านไฟล์อีเมล", text: "อ่านข้อความ" };
+const importLabels = { demo: "อ่านอีเมลทั้งหมด", mailpit: "อ่าน Mailpit", upload: "อ่านไฟล์อีเมล", text: "อ่านข้อความ" };
+
+function hasResults() {
+  return Array.isArray(model.state?.messages);
+}
 
 function node(tag, className, value) {
   const element = document.createElement(tag);
@@ -33,16 +38,19 @@ function notice(message, tone = "info") {
 }
 
 async function getJson(path, options) {
-  const response = await fetch(path, options);
+  const url = new URL(path, window.location.href);
+  if (!model.live) url.searchParams.set("preview", "1");
+  const response = await fetch(url, options);
   const data = await response.json().catch(() => ({}));
   if (data.state) {
-    const previous = model.state?.messages.find((item) => item.id === model.selected);
+    const previous = model.state?.messages?.find((item) => item.id === model.selected);
     model.state = data.state;
     model.sourcePreviews = new Map(Object.entries(data.source_previews || {}));
     if (previous && !model.state.messages.some((item) => item.id === model.selected)) {
       model.selected = model.state.messages.find((item) => item.position === previous.position)?.id || "";
     }
   }
+  if (data.inbox) model.state = data.inbox;
   if (data.token) model.token = data.token;
   if (!response.ok) throw new Error(data.error || "ติดต่อเซิร์ฟเวอร์ไม่สำเร็จ");
   return data;
@@ -81,11 +89,10 @@ function renderSourceList(list, sources) {
     const row = node("button", "summary");
     row.type = "button";
     row.setAttribute("aria-pressed", String(item.id === model.sourceId));
-    const icon = node("span", "role-icon", "✉");
-    icon.setAttribute("aria-hidden", "true");
     const content = node("span", "role-text");
     content.append(node("strong", "role-title", sourceTitle(item)), node("span", "role-count mail-sender", item.sender || item.id));
-    row.append(icon, content, node("span", "tag " + item.status, sourceStatuses[item.status]));
+    row.append(content);
+    if (item.status) row.append(node("span", "tag " + item.status, sourceStatuses[item.status]));
     row.addEventListener("click", () => {
       model.sourceId = item.id;
       render();
@@ -93,7 +100,7 @@ function renderSourceList(list, sources) {
     });
     list.append(row);
   }
-  if (!sources.length) list.append(node("p", "empty", "ไม่พบอีเมลต้นทาง"));
+  if (!sources.length) list.append(node("p", "empty", model.state ? "ไม่พบอีเมลต้นทาง" : "กำลังโหลดอีเมล…"));
 }
 
 function renderList() {
@@ -108,7 +115,8 @@ function renderList() {
   const searchLabel = sourceView ? "ค้นหาหัวข้อหรือผู้ส่ง" : "ค้นหาตำแหน่งหรือผู้สมัคร";
   byId("search").placeholder = searchLabel;
   byId("search").setAttribute("aria-label", searchLabel);
-  byId("list-heading").textContent = reviewView ? "รายการรอตรวจ" : sourceView ? "อีเมลต้นทาง" : "สรุปตามตำแหน่ง";
+  byId("list-heading").textContent = reviewView ? "รายการรอตรวจ" : sourceView ? "อีเมล" : "สรุปตามตำแหน่ง";
+  byId("list-count").hidden = !hasResults();
   byId("list-count").textContent = reviewView ? reviews.length : sourceView ? sources.length : messages.length;
   const reviewsCount = byId("review-count");
   reviewsCount.textContent = reviews.length;
@@ -159,9 +167,9 @@ function renderList() {
     list.append(row);
   }
   if (!messages.length) {
-    list.append(node("p", "empty", model.state?.messages.length
+    list.append(node("p", "empty", model.state?.messages?.length
       ? "ไม่พบสรุปตามเงื่อนไขที่เลือก"
-      : "โหลดชุดเดโมหรือเลือกแหล่งอีเมลเพื่อสร้างสรุป"));
+      : "เลือกแหล่งอีเมลเพื่อสร้างสรุป"));
   }
 }
 
@@ -203,7 +211,9 @@ function renderSourcePreview() {
   body.textContent = "กำลังเปิดอีเมล…";
   if (!preview) {
     previews.set(item.id, { loading: true });
-    getJson("/api/source?id=" + encodeURIComponent(item.id))
+    const query = new URLSearchParams({ id: item.id });
+    if (!hasResults()) query.set("originals", "1");
+    getJson("/api/source?" + query)
       .then(({ source }) => previews.set(item.id, source))
       .catch((error) => previews.set(item.id, { error: error.message }))
       .finally(() => {
@@ -232,6 +242,8 @@ function renderActions() {
   importButton.disabled = !model.token || !!model.busy
     || (source === "upload" && !byId("emails").files.length)
     || (source === "text" && !byId("email-text").value.trim());
+  byId("restart-button").hidden = !hasResults() || !!embeddedPreview;
+  byId("restart-button").disabled = !!model.busy;
   const sendButton = byId("send-button");
   sendButton.disabled = !!model.busy || !state?.can_send;
   sendButton.firstElementChild.textContent = model.busy === "send" ? "กำลังส่ง…" : "Final · ส่ง LINE";
@@ -254,6 +266,12 @@ function renderActions() {
 
 function render() {
   const state = model.state;
+  const inboxOnly = !hasResults();
+  byId("dashboard").classList.toggle("inbox-only", inboxOnly);
+  byId("result-navigation").hidden = inboxOnly;
+  byId("result-stats").hidden = inboxOnly;
+  byId("result-timezone").hidden = inboxOnly;
+  byId("page-title").textContent = inboxOnly ? "อีเมลต้นฉบับ" : "สรุปนัดสัมภาษณ์";
   byId("email-count").textContent = state?.emails ?? "—";
   byId("appointment-count").textContent = state?.appointments ?? "—";
   byId("position-count").textContent = state?.positions ?? "—";
@@ -273,15 +291,15 @@ function render() {
   }
   renderList();
   const sourceView = model.view === "sources";
-  byId("line-preview").hidden = sourceView;
+  byId("line-preview").hidden = inboxOnly || sourceView;
   byId("email-preview").hidden = !sourceView;
+  renderPreview();
   if (sourceView) renderSourcePreview();
-  else renderPreview();
   renderActions();
 }
 
 async function runAction(kind, path, body, extraHeaders, onSuccess) {
-  if (model.busy || embeddedPreview) return;
+  if (model.busy || !model.token || embeddedPreview) return;
   model.busy = kind;
   notice("");
   renderActions();
@@ -300,6 +318,17 @@ async function runAction(kind, path, body, extraHeaders, onSuccess) {
   }
 }
 
+function showSourceOptions(open) {
+  byId("source-options").hidden = !open;
+  byId("source-toggle").setAttribute("aria-expanded", String(open));
+}
+
+byId("source-toggle").addEventListener("click", () => showSourceOptions(byId("source-options").hidden));
+byId("restart-button").addEventListener("click", () => {
+  if (model.busy) return;
+  notice("");
+  loadInbox().catch((error) => notice(error.message, "error")).finally(render);
+});
 sourceForm.addEventListener("change", renderActions);
 byId("email-text").addEventListener("input", renderActions);
 byId("sample-text").addEventListener("click", () => {
@@ -333,7 +362,7 @@ sourceForm.addEventListener("submit", (event) => {
 });
 
 byId("related-sources").addEventListener("click", () => {
-  const item = model.state?.messages.find((message) => message.id === model.selected);
+  const item = model.state?.messages?.find((message) => message.id === model.selected);
   if (item?.source_ids?.length) showView("sources", item.source_ids);
 });
 byId("all-sources").addEventListener("click", () => showView("sources"));
@@ -363,27 +392,52 @@ for (const button of document.querySelectorAll("[data-view]")) {
   button.addEventListener("click", () => showView(button.dataset.view));
 }
 
+async function loadInbox() {
+  model.state = null;
+  model.token = "";
+  model.selected = "";
+  model.sourceId = "";
+  model.sourceScope = null;
+  model.sourcePreviews = new Map();
+  model.filter = "all";
+  model.view = "sources";
+  byId("search").value = "";
+  sourceForm.reset();
+  showSourceOptions(false);
+  render();
+  await getJson("/api/state?originals=1");
+}
+
 async function loadDashboard() {
   const access = new URLSearchParams(window.location.hash.slice(1)).get("access");
   if (access !== null) {
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    const url = new URL(window.location.href);
+    url.hash = "";
+    window.history.replaceState(null, "", url);
     try {
       await getJson("/api/access", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ access }),
       });
+      model.live = true;
+      url.searchParams.set("mode", "live");
+      window.history.replaceState(null, "", url);
     } catch (error) {
       notice(error.message, "error");
     }
   }
-  await getJson("/api/state");
+  await loadInbox();
 }
 
 if (embeddedPreview) {
   model.state = JSON.parse(embeddedPreview.textContent);
+  model.view = "summaries";
   notice("พรีวิวจากไฟล์ · คลิกตำแหน่งเพื่อดูตัวอย่างข้อความ");
   render();
 } else {
+  window.addEventListener("hashchange", () => {
+    if (new URLSearchParams(window.location.hash.slice(1)).has("access")) window.location.reload();
+  });
   loadDashboard().catch((error) => notice(error.message, "error")).finally(render);
 }
