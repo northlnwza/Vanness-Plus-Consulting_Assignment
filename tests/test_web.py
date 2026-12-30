@@ -1,5 +1,6 @@
 from contextlib import closing, nullcontext, redirect_stderr
 from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -14,6 +15,59 @@ from interview_assistant.web import DEMO_INBOX, create_app
 
 
 class DashboardTests(unittest.TestCase):
+    def test_queue_reads_only_new_emails_and_previews_the_entire_selection(self):
+        first_ids = ["<ai-engineer-30@example.test>", "<sales-marketing-30@example.test>",
+                     "<gemini-thai-invitation@example.test>"]
+        new_ids = ["<ai-engineer-31@example.test>", "<backend-engineer-31@example.test>"]
+        all_ids = first_ids + new_ids
+        agent = Mock(spec=GeminiExtractor)
+        agent.extract.side_effect = lambda body: [ModelRow(
+            candidate_name="คุณพิมพ์ชนก ศรีสกุล", position="AI Engineer",
+            date_text="๑๒ ส.ค. ๒๕๖๙", time_text="๐๙:๓๐ น.", source_quote=body.strip(),
+        )]
+        settings = {"LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_RECIPIENT_ID": "U" + "a" * 32}
+        with (
+            TemporaryDirectory() as temporary,
+            patch.dict("os.environ", settings, clear=True),
+            patch("interview_assistant.web.configured_agent", side_effect=lambda: nullcontext(agent)) as configure,
+            patch("interview_assistant.workflow.extract", wraps=extract) as read,
+            patch("interview_assistant.web.LineClient.push", autospec=True) as push,
+        ):
+            client = create_app(Path(temporary) / "queue.sqlite3").test_client()
+            headers = {"X-Dashboard-Token": client.get("/api/state?originals=1").get_json()["token"]}
+
+            def process(scope, pending):
+                response = client.post("/api/import", headers=headers, data={
+                    "source": "selected", "email_id": scope, "pending_ids": json.dumps(pending),
+                })
+                self.assertEqual(response.status_code, 200, response.get_json())
+                return response.get_json()
+
+            initial = process(first_ids, first_ids)
+            self.assertEqual(initial["state"]["appointments"], 3)
+            self.assertEqual(initial["result"]["gemini_calls"], 1)
+            self.assertEqual(read.call_count, 3)
+
+            result = process(all_ids, new_ids)
+            self.assertEqual([reading["id"] for reading in result["readings"]], new_ids)
+            self.assertEqual(result["result"]["gemini_calls"], 0)
+            self.assertEqual(read.call_count, 5)
+            agent.extract.assert_called_once()
+            self.assertEqual(result["state"]["appointments"], 5)
+            self.assertEqual(result["state"]["email_ids"], all_ids)
+
+            remaining = all_ids[1:]
+            refreshed = process(remaining, [])
+            self.assertEqual(refreshed["readings"], [])
+            self.assertEqual(refreshed["state"]["appointments"], 4)
+            self.assertEqual(read.call_count, 5)
+            self.assertEqual(configure.call_count, 2)
+            approved = {"preview_version": refreshed["state"]["preview_version"], "email_ids": remaining}
+            sent = client.post("/api/send", json=approved, headers=headers).get_json()
+            self.assertEqual(sent["sent"], 3)
+            self.assertEqual(sent["state"]["appointments"], 4)
+            self.assertNotIn("Candidate A", "\n".join(call.args[1].text for call in push.call_args_list))
+
     def test_selection_traces_fallback_and_sends_only_the_selected_messages(self):
         settings = {"LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_RECIPIENT_ID": "U" + "a" * 32}
         agent = Mock(spec=GeminiExtractor)

@@ -1,16 +1,52 @@
 from base64 import b64encode
-from contextlib import closing
-from io import BytesIO
+from contextlib import closing, redirect_stderr
+from io import BytesIO, StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from interview_assistant.extraction import extract
 from interview_assistant.store import Store
 from interview_assistant.web import DEMO_INBOX, create_app, dashboard_link_token
 
 
 class HostedDashboardTests(unittest.TestCase):
+    def test_public_queue_reuses_results_across_requests(self):
+        unreadable = "<gemini-thai-invitation@example.test>"
+        first_ids = ["<ai-engineer-30@example.test>", "<sales-marketing-30@example.test>", unreadable]
+        new_ids = ["<ai-engineer-31@example.test>", "<backend-engineer-31@example.test>"]
+        with (
+            patch("interview_assistant.web.configured_agent", side_effect=AssertionError("Public Gemini call")),
+            patch("interview_assistant.workflow.extract", wraps=extract) as read,
+            redirect_stderr(StringIO()),
+        ):
+            def public_request(scope, pending, saved):
+                client = create_app(Path(":memory:"), hosted=True).test_client()
+                return client.post("/api/import", headers={"X-Dashboard-Token": "public-demo"}, data={
+                    "source": "selected", "email_id": scope, "pending_ids": json.dumps(pending),
+                    "demo_results": json.dumps(saved),
+                })
+
+            initial = public_request(first_ids, first_ids, {}).get_json()
+            self.assertEqual(initial["state"]["appointments"], 2)
+            self.assertIsNone(initial["demo_results"][unreadable])
+
+            scope = first_ids + new_ids
+            response = public_request(scope, new_ids, initial["demo_results"])
+            self.assertEqual(response.status_code, 200)
+            result = response.get_json()
+            self.assertEqual([reading["id"] for reading in result["readings"]], new_ids)
+            self.assertEqual(result["state"]["appointments"], 4)
+            self.assertEqual(result["state"]["emails"], 5)
+            self.assertFalse(result["state"]["can_send"])
+            self.assertEqual(read.call_count, 5)
+
+            unrelated = public_request(first_ids, new_ids, initial["demo_results"])
+            self.assertEqual(unrelated.status_code, 400)
+            self.assertEqual(read.call_count, 5)
+
     def test_public_deployment_shows_originals_until_explicit_import(self):
         settings = {
             "LINE_CHANNEL_ACCESS_TOKEN": "test-token",

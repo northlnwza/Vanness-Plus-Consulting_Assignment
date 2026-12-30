@@ -10,6 +10,7 @@ const model = {
   busy: "",
   sourceId: "",
   queuedEmails: new Set(),
+  sampleReadings: new Map(),
   readings: new Map(),
   previews: new Map(),
 };
@@ -47,9 +48,6 @@ async function getJson(path, options) {
   if (data.access_required && model.state) {
     model.state = { ...model.state, demo_only: true, can_send: false };
   }
-  if (data.readings) {
-    model.readings = new Map(data.readings.map((reading) => [reading.id, reading]));
-  }
   if (data.source_previews) {
     for (const [id, preview] of Object.entries(data.source_previews)) model.previews.set(id, preview);
   }
@@ -59,6 +57,19 @@ async function getJson(path, options) {
 
 function sourceMode() {
   return form.elements.source.value;
+}
+
+function pendingEmails() {
+  return [...model.queuedEmails].filter((id) => !model.sampleReadings.has(id));
+}
+
+function failedEmails() {
+  return [...model.queuedEmails].filter((id) => model.sampleReadings.get(id)?.error);
+}
+
+function emailsToProcess() {
+  const pending = pendingEmails();
+  return pending.length || !model.state ? pending : failedEmails();
 }
 
 function activeSources() {
@@ -110,7 +121,6 @@ function queueEmails(items) {
 
 function returnEmail(item) {
   model.queuedEmails.delete(item.id);
-  model.readings.delete(item.id);
   model.state = null;
   model.sourceId = item.id;
   notice("");
@@ -207,10 +217,11 @@ function renderReadingDetails(reading, content) {
   }
 }
 
-function readingStatus(reading) {
-  if (model.busy === "import") return ["running", "กำลังประมวลผล"];
+function readingStatus(reading, running) {
+  if (running) return ["running", "กำลังประมวลผล"];
   if (!reading) return ["waiting", "รอประมวลผล"];
-  if (reading.error || reading.reviews.length) return ["review", "รอตรวจ"];
+  if (reading.error) return ["review", "อ่านไม่สำเร็จ"];
+  if (reading.reviews.length) return ["review", "รอตรวจ"];
   if (reading.relevant === false) return ["skipped", "ข้ามแล้ว"];
   return ["done", "ประมวลผลแล้ว"];
 }
@@ -218,24 +229,26 @@ function readingStatus(reading) {
 function renderAnalysis(queue, demo, show) {
   byId("analysis-panel").hidden = !show;
   if (!show) return;
+  const results = demo ? model.sampleReadings : model.readings;
+  const readings = queue.map((item) => results.get(item.id));
+  const pending = readings.filter((reading) => !reading).length;
+  const failed = readings.filter((reading) => reading?.error).length;
+  const completed = readings.length - pending - failed;
+  const running = demo && model.busy === "import" ? emailsToProcess() : [];
+  const calls = readings.reduce((total, reading) => total + (reading?.gemini_calls || 0), 0);
   const stats = [];
-  const readings = queue.map((item) => model.readings.get(item.id)).filter(Boolean);
-  const pending = queue.length - readings.length;
-  if (model.busy === "import") stats.push("กำลังประมวลผล " + queue.length + " ฉบับ");
-  else {
-    if (pending) stats.push("รอ " + pending + " ฉบับ");
-    if (readings.length) {
-      const calls = readings.reduce((total, reading) => total + reading.gemini_calls, 0);
-      stats.push("ประมวลผลแล้ว " + readings.length + " ฉบับ", "Gemini " + calls + " ครั้ง");
-    }
-  }
+  if (completed) stats.push("ประมวลผลแล้ว " + completed + " ฉบับ");
+  if (running.length) stats.push("กำลังประมวลผล " + running.length + " ฉบับ");
+  else if (pending) stats.push("รอ " + pending + " ฉบับ");
+  if (failed) stats.push("อ่านไม่สำเร็จ " + failed + " ฉบับ");
+  if (readings.some(Boolean)) stats.push("Gemini รวม " + calls + " ครั้ง");
   byId("run-stats").textContent = stats.join(" · ");
   const list = byId("analysis-content");
   const scrollTop = list.scrollTop;
   list.replaceChildren();
   if (!queue.length) list.append(node("li", "empty", "ไม่มีอีเมลในรอบนี้"));
   for (const item of queue) {
-    const reading = model.readings.get(item.id);
+    const reading = results.get(item.id);
     const active = item.id === model.sourceId;
     const card = node("li", "reading-card");
     card.classList.toggle("active", active);
@@ -249,7 +262,7 @@ function renderAnalysis(queue, demo, show) {
       moveBack.addEventListener("click", () => returnEmail(item));
       header.append(moveBack);
     }
-    const [status, label] = readingStatus(reading);
+    const [status, label] = readingStatus(reading, running.includes(item.id));
     const meta = node("div", "reading-meta");
     meta.append(node("span", "tag " + status, label));
     card.append(header, meta);
@@ -289,7 +302,7 @@ function renderLine(show) {
     list.append(card);
   }
   if (!messages.length) {
-    list.append(node("p", "empty", state ? "ยังไม่มีนัดที่พร้อมทำสรุป" : "ตัวอย่างจะแสดงหลังประมวลผลอีเมลในกอง"));
+    list.append(node("p", "empty", state ? "ยังไม่มีนัดที่พร้อมทำสรุป" : "ตัวอย่างจะแสดงเมื่ออัปเดตผลของกองนี้"));
   }
   let text = state ? "ชุดนี้ไม่มีข้อความรอส่ง" : "";
   if (state?.demo_only) text = "เปิดลิงก์ส่วนตัว (DASHBOARD_ACCESS_LINK) แล้วประมวลผลอีเมลเพื่อส่ง LINE";
@@ -324,9 +337,15 @@ function renderActions() {
   hint.hidden = !needsGemini || !!inbox.gemini_available;
   hint.textContent = inbox?.demo_only ? "ใช้ลิงก์ส่วนตัวเพื่อทดสอบ Gemini API" : "เพิ่ม GEMINI_API_KEY เพื่ออ่านตัวอย่างข้อความอิสระ";
   const process = byId("process-button");
+  const pending = demo ? pendingEmails().length : 0;
+  const retries = demo && model.state ? failedEmails().length : 0;
   process.hidden = !demo;
-  process.disabled = !demo || !model.token || busy || !model.queuedEmails.size;
-  process.textContent = model.busy === "import" ? loadingLabel : "ประมวลผล " + model.queuedEmails.size + " ฉบับ";
+  process.disabled = !demo || !model.token || busy || !model.queuedEmails.size || (!pending && !retries && !!model.state);
+  if (model.busy === "import") process.textContent = loadingLabel;
+  else if (model.busy === "preview") process.textContent = "กำลังอัปเดตสรุป…";
+  else if (pending) process.textContent = "ประมวลผล " + pending + " ฉบับ";
+  else if (retries) process.textContent = "ลองใหม่ " + retries + " ฉบับ";
+  else process.textContent = model.state ? "ประมวลผลครบแล้ว" : "อัปเดตสรุป LINE";
   const button = byId("import-button");
   button.hidden = demo;
   if (!demo) button.textContent = model.busy === "import" ? loadingLabel : importLabels[source];
@@ -384,6 +403,7 @@ byId("restart-button").addEventListener("click", () => {
   if (model.busy) return;
   clearResult();
   model.queuedEmails.clear();
+  model.sampleReadings.clear();
   model.sourceId = "";
   model.previews = new Map();
   form.reset();
@@ -413,24 +433,45 @@ byId("sample-text").addEventListener("click", () => {
   text.focus();
   renderActions();
 });
+
+function processQueue() {
+  const emailIds = [...model.queuedEmails];
+  const pending = emailsToProcess();
+  const body = new FormData();
+  body.set("source", "selected");
+  for (const id of emailIds) body.append("email_id", id);
+  body.set("pending_ids", JSON.stringify(pending));
+  if (model.inbox.demo_only) {
+    const saved = emailIds.filter((id) => !pending.includes(id));
+    const demoResults = Object.fromEntries(saved.map((id) => [id, model.sampleReadings.get(id).demoResult]));
+    body.set("demo_results", JSON.stringify(demoResults));
+  }
+  runAction(pending.length ? "import" : "preview", "/api/import", body, {}, ({ readings, demo_results }) => {
+    for (const reading of readings) {
+      model.sampleReadings.set(reading.id, { ...reading, demoResult: demo_results?.[reading.id] });
+    }
+    if (!model.queuedEmails.has(model.sourceId)) model.sourceId = (pending.length ? pending : emailIds)[0];
+  });
+}
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   const source = sourceMode();
-  const submit = byId(source === "demo" ? "process-button" : "import-button");
-  if (submit.disabled) return;
+  if (source === "demo") {
+    if (!byId("process-button").disabled) processQueue();
+    return;
+  }
+  if (byId("import-button").disabled) return;
   const body = new FormData(form);
   if (source !== "upload") body.delete("emails");
   if (source !== "text") {
     body.delete("subject");
     body.delete("text");
   }
-  if (source === "demo") {
-    body.set("source", "selected");
-    for (const id of model.queuedEmails) body.append("email_id", id);
-  }
-  runAction("import", "/api/import", body, {}, () => {
+  runAction("import", "/api/import", body, {}, ({ readings }) => {
+    model.readings = new Map(readings.map((reading) => [reading.id, reading]));
     if (!model.readings.has(model.sourceId)) model.sourceId = model.readings.keys().next().value || "";
-    if (source !== "demo") byId("search").value = "";
+    byId("search").value = "";
   });
 });
 

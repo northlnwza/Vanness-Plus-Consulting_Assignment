@@ -4,6 +4,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from datetime import timedelta
 import hmac
+import json
 import os
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
@@ -13,8 +14,10 @@ from threading import Lock
 from flask import Flask, g, jsonify, request, session
 import httpx
 import psycopg
+from pydantic import TypeAdapter
 
 from .delivery import LineClient, PreviewChanged, Routes, build_digests, preview_version
+from .extraction import Extraction
 from .mailbox import Mail, read_files, read_mailpit
 from .store import Store
 from .workflow import Reading, configured_agent, dispatch, ingest, line_config, line_routes
@@ -25,6 +28,7 @@ GEMINI_INBOX = DEMO_INBOX.with_name("gemini-inbox")
 MAIL_TEXT_LIMIT = 60_000
 DEMO_SOURCE_LIMIT = 16_000
 UPLOAD_TYPES = {".eml", ".txt"}
+DEMO_RESULTS = TypeAdapter(dict[str, Extraction | None])
 
 
 def dashboard_link_token(password: str) -> str:
@@ -44,8 +48,8 @@ def source_header(mail: Mail) -> dict:
     return {"id": mail.identifier, "subject": mail.subject, "sender": mail.sender, "available": True}
 
 
-def selected_email_ids(value) -> tuple[str, ...]:
-    if not isinstance(value, list) or not 1 <= len(value) <= 30 or any(
+def selected_email_ids(value, *, allow_empty: bool = False) -> tuple[str, ...]:
+    if not isinstance(value, list) or len(value) > 30 or (not value and not allow_empty) or any(
         not isinstance(item, str) or not item or "\x00" in item or len(item) > 998 for item in value
     ):
         raise ValueError("เลือกอีเมลตัวอย่าง 1–30 ฉบับ")
@@ -307,6 +311,8 @@ def create_app(
 
         messages = []
         email_ids = None
+        previous_ids = ()
+        demo_results = {}
         if source == "upload":
             uploaded = request.files.getlist("emails")
             if not 1 <= len(uploaded) <= 30 or any(
@@ -336,15 +342,34 @@ def create_app(
             try:
                 email_ids = selected_email_ids(request.form.getlist("email_id"))
                 catalog = example_catalog()
-                messages = [catalog[email_id][0] for email_id in email_ids]
-            except (ValueError, KeyError):
-                return jsonify(error="เลือกอีเมลจากชุดตัวอย่าง 1–30 ฉบับ"), 400
+                pending_json = request.form.get("pending_ids")
+                pending_ids = email_ids if pending_json is None else selected_email_ids(
+                    json.loads(pending_json), allow_empty=True,
+                )
+                if not set(pending_ids).issubset(email_ids) or any(email_id not in catalog for email_id in email_ids):
+                    raise ValueError("Pending emails must belong to the selected examples")
+                messages = [catalog[email_id][0] for email_id in pending_ids]
+                previous_ids = tuple(email_id for email_id in email_ids if email_id not in pending_ids)
+                if g.demo_only and previous_ids:
+                    # Public previews have a fresh in-memory store on every request.
+                    demo_results = DEMO_RESULTS.validate_json(request.form.get("demo_results", "{}"))
+                    if set(demo_results) != set(previous_ids):
+                        raise ValueError("Public preview needs the results for the previously read examples")
+            except ValueError:
+                return jsonify(error="ตรวจรายการอีเมลและผลที่อ่านไว้ในกอง แล้วลองอีกครั้ง"), 400
 
         guard = nullcontext() if g.demo_only else lock
-        agent_context = nullcontext() if g.demo_only else configured_agent()
+        agent_context = configured_agent() if not g.demo_only and (messages or source == "mailpit") else nullcontext()
         readings = []
         with guard, open_store() as store, agent_context as agent:
             try:
+                if g.demo_only and source == "selected":
+                    for email_id, extraction in demo_results.items():
+                        store.remember_source(catalog[email_id][0])
+                        if extraction is not None:
+                            store.record(email_id, extraction)
+                elif previous_ids and not set(previous_ids).issubset(row["id"] for row in store.sources()):
+                    return jsonify(error="ไม่พบผลเดิมของอีเมลบางฉบับ กรุณาเริ่มรอบใหม่"), 409
                 if source == "mailpit":
                     with httpx.Client(base_url=mailpit_url, timeout=10) as inbox:
                         result = ingest(store, read_mailpit(inbox), agent, readings=readings)
@@ -365,11 +390,16 @@ def create_app(
                     "gemini_calls": sum(reading.gemini_calls for reading in readings),
                 },
             }
-            if g.demo_only and source in {"upload", "text"}:
-                response["source_previews"] = {
-                    item["id"]: source_preview(store.source(item["id"]), DEMO_SOURCE_LIMIT)
-                    for item in response["state"]["sources"]
-                }
+            if g.demo_only:
+                if source == "selected":
+                    response["demo_results"] = DEMO_RESULTS.dump_python({
+                        reading.email_id: reading.extraction for reading in readings
+                    }, mode="json")
+                elif source in {"upload", "text"}:
+                    response["source_previews"] = {
+                        item["id"]: source_preview(store.source(item["id"]), DEMO_SOURCE_LIMIT)
+                        for item in response["state"]["sources"]
+                    }
             return jsonify(response)
 
     @app.post("/api/send")
