@@ -107,9 +107,10 @@ function renderList() {
 function renderPreview() {
   const messages = model.state?.messages || [];
   const item = messages.find((message) => message.id === model.selected);
-  byId("preview-recipient").textContent = item
-    ? (item.recipient ? "ถึง " + item.recipient : "กำหนดผู้รับใน LINE ก่อนส่ง")
-    : "เลือกสรุปเพื่อดูข้อความ";
+  let recipient = "เลือกสรุปเพื่อดูข้อความ";
+  if (item && model.state.demo_only) recipient = "ตัวอย่างจากอีเมลสมมติ";
+  else if (item) recipient = item.recipient ? "ถึง " + item.recipient : "กำหนดผู้รับใน LINE ก่อนส่ง";
+  byId("preview-recipient").textContent = recipient;
   byId("preview-text").textContent = item?.text || "สรุปข้อความจะปรากฏที่นี่หลังอ่านอีเมล";
   byId("preview-index").textContent = item ? (messages.indexOf(item) + 1) + " / " + messages.length : "";
 }
@@ -136,11 +137,11 @@ function renderActions() {
     : state?.sent ? "ส่งแล้ว " + state.sent + " ข้อความ" : "ยังไม่มีข้อความรอส่ง";
   let detail = "ตรวจตัวอย่างข้อความก่อนกดส่ง";
   if (embeddedPreview) detail = "เปิดหน้าเว็บจากเซิร์ฟเวอร์เพื่อส่ง LINE";
+  else if (state?.demo_only) detail = "เปิดลิงก์ส่วนตัวเพื่อทดลองส่ง LINE จริง";
   else if (state?.setup_required?.length) {
     detail = "ตั้งค่า " + state.setup_required.join(", ");
     if (state.hosted) detail += " ใน Vercel Production แล้ว Redeploy";
   } else if (state?.invalid_line_routes) detail = "ตรวจรูปแบบ JSON ใน LINE_ROLE_ROUTES";
-  else if (state?.demo_only) detail = "ตั้งฐานข้อมูลและรหัสผ่านแดชบอร์ดเพื่อเปิดส่ง LINE จริง";
   else if (state && !state.line_configured) detail = "ตั้งค่า LINE token และผู้รับใน environment";
   else if (state?.waiting && !state.destinations_ready) detail = "ตรวจค่าปลายทาง LINE ของรายการรอส่ง";
   else if (state?.can_send) detail = "ปุ่ม Final ส่งทุกข้อความที่รอส่ง";
@@ -237,10 +238,27 @@ for (const button of document.querySelectorAll("[data-view]")) {
   });
 }
 
+async function loadDashboard() {
+  const access = new URLSearchParams(window.location.hash.slice(1)).get("access");
+  if (access !== null) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    try {
+      await getJson("/api/access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ access }),
+      });
+    } catch (error) {
+      notice(error.message, "error");
+    }
+  }
+  await getJson("/api/state");
+}
+
 if (embeddedPreview) {
   model.state = JSON.parse(embeddedPreview.textContent);
   notice("พรีวิวจากไฟล์ · คลิกตำแหน่งเพื่อดูตัวอย่างข้อความ");
   render();
 } else {
-  getJson("/api/state").catch((error) => notice(error.message, "error")).finally(render);
+  loadDashboard().catch((error) => notice(error.message, "error")).finally(render);
 }

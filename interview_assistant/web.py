@@ -1,6 +1,7 @@
 """Dashboard for reviewing interview summaries and sending them to LINE."""
 
 from contextlib import closing, contextmanager
+from datetime import timedelta
 import hmac
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ from secrets import compare_digest, token_urlsafe
 import sqlite3
 from threading import Lock
 
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request, session
 import httpx
 import psycopg
 
@@ -19,6 +20,10 @@ from .workflow import configured_agent, dispatch, ingest, line_config, line_rout
 
 
 DEMO_INBOX = Path(__file__).resolve().parents[1] / "examples" / "inbox"
+
+
+def dashboard_link_token(password: str) -> str:
+    return hmac.digest(password.encode(), b"interview-assistant/dashboard-link/v1", "sha256").hex()
 
 
 def masked_recipient(recipient: str) -> str:
@@ -84,18 +89,29 @@ def create_app(
     app = Flask(__name__, static_folder="web_assets", static_url_path="/assets")
     limit_mb = 4 if hosted else 8
     app.config["MAX_CONTENT_LENGTH"] = limit_mb * 1024 * 1024
-    demo_only = hosted and not (database_url and dashboard_password)
+    link_token = dashboard_link_token(dashboard_password) if hosted and dashboard_password else None
+    if link_token:
+        app.config.update(
+            SECRET_KEY=hmac.digest(
+                dashboard_password.encode(), b"interview-assistant/dashboard-session/v1", "sha256",
+            ),
+            SESSION_COOKIE_NAME="__Host-interview_access",
+            SESSION_COOKIE_SECURE=True,
+            SESSION_COOKIE_SAMESITE="Lax",
+            SESSION_REFRESH_EACH_REQUEST=False,
+            PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
+        )
     if dashboard_password:
         write_token = hmac.digest(
             dashboard_password.encode(), b"interview-assistant/dashboard-csrf/v1", "sha256",
         ).hex()
     else:
-        write_token = "public-demo" if demo_only else token_urlsafe(24)
+        write_token = token_urlsafe(24)
     lock = Lock()
 
     @contextmanager
     def open_store():
-        if demo_only:
+        if g.demo_only:
             with closing(Store(Path(":memory:"))) as store:
                 ingest(store, read_files(demo_inbox), None)
                 yield store
@@ -120,33 +136,35 @@ def create_app(
         if not invalid_routes and not (routes.default or routes.by_position):
             required.append("LINE_RECIPIENT_ID")
         return dashboard_state(
-            store, Routes({}, "") if demo_only else routes,
-            line_configured=not required and not invalid_routes,
+            store, Routes({}, "") if g.demo_only else routes,
+            line_configured=not g.demo_only and not required and not invalid_routes,
         ) | {
-            "demo_only": demo_only,
+            "demo_only": g.demo_only,
             "hosted": hosted,
-            "mailpit_available": bool(mailpit_url) and not demo_only,
+            "mailpit_available": bool(mailpit_url) and not g.demo_only,
             "setup_required": required,
             "invalid_line_routes": invalid_routes,
         }
 
     @app.before_request
     def protect_actions():
-        if dashboard_password:
-            auth = request.authorization
-            if (
-                not auth or auth.type != "basic" or auth.username != "demo"
-                or not compare_digest((auth.password or "").encode(), dashboard_password.encode())
-            ):
-                return (
-                    jsonify(error="กรอกชื่อผู้ใช้ demo และรหัสผ่านแดชบอร์ด"),
-                    401,
-                    {"WWW-Authenticate": 'Basic realm="Interview Assistant", charset="UTF-8"'},
-                )
-        if request.method == "POST" and not compare_digest(
-            request.headers.get("X-Dashboard-Token", "").encode(), write_token.encode()
-        ):
-            return jsonify(error="กรุณาโหลดหน้าเดโมใหม่ก่อนดำเนินการ"), 403
+        auth = request.authorization
+        basic_access = (
+            dashboard_password and auth and auth.type == "basic" and auth.username == "demo"
+            and compare_digest((auth.password or "").encode(), dashboard_password.encode())
+        )
+        if not hosted and dashboard_password and not basic_access:
+            return (
+                jsonify(error="กรอกชื่อผู้ใช้ demo และรหัสผ่านแดชบอร์ด"),
+                401,
+                {"WWW-Authenticate": 'Basic realm="Interview Assistant", charset="UTF-8"'},
+            )
+        live_access = database_url and link_token and (basic_access or session.get("dashboard_access"))
+        g.demo_only = hosted and not live_access
+        g.write_token = "public-demo" if g.demo_only else write_token
+        if request.method == "POST" and request.endpoint != "activate_access":
+            if not compare_digest(request.headers.get("X-Dashboard-Token", "").encode(), g.write_token.encode()):
+                return jsonify(error="กรุณาโหลดหน้าเดโมใหม่ก่อนดำเนินการ"), 403
 
     @app.after_request
     def response_headers(response):
@@ -170,10 +188,23 @@ def create_app(
     def index():
         return app.send_static_file("index.html")
 
+    @app.post("/api/access")
+    def activate_access():
+        if not link_token or not database_url:
+            return jsonify(error="ตั้งค่าแดชบอร์ดและฐานข้อมูลก่อนเปิดลิงก์ส่วนตัว"), 409
+        payload = request.get_json(silent=True)
+        token = payload.get("access") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not compare_digest(token.encode(), link_token.encode()):
+            return jsonify(error="ลิงก์ส่วนตัวใช้ไม่ได้ กรุณาคัดลอกลิงก์ล่าสุดจาก Vercel"), 403
+        session.clear()
+        session["dashboard_access"] = True
+        session.permanent = True
+        return "", 204
+
     @app.get("/api/state")
     def get_state():
         with lock, open_store() as store:
-            return jsonify(state=state(store), token=write_token)
+            return jsonify(state=state(store), token=g.write_token)
 
     @app.post("/api/import")
     def import_email():
@@ -181,7 +212,7 @@ def create_app(
         if source not in {"demo", "mailpit", "upload"}:
             return jsonify(error="เลือกแหล่งอีเมลก่อนประมวลผล"), 400
 
-        if demo_only:
+        if g.demo_only:
             if source != "demo":
                 return jsonify(error="โหมดเดโมใช้ชุดอีเมลตัวอย่าง"), 409
             with open_store() as store:
@@ -223,8 +254,8 @@ def create_app(
 
     @app.post("/api/send")
     def send():
-        if demo_only:
-            return jsonify(error="ตั้งฐานข้อมูลและรหัสผ่านแดชบอร์ดก่อนส่ง LINE จริง"), 409
+        if g.demo_only:
+            return jsonify(error="เปิดลิงก์ส่วนตัวก่อนส่ง LINE จริง"), 409
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("preview_version"), str):
             return jsonify(error="เปิดตัวอย่างสรุปล่าสุดก่อนส่ง"), 400

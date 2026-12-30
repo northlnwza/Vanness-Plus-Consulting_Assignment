@@ -21,7 +21,7 @@ uv run --frozen --env-file .env python -m interview_assistant serve --port 3000
 
 1. ใน Vercel เลือก **Add New → Project** แล้ว Import repo จาก GitHub ใช้ root ของ repo และ Framework Preset **Flask** ตาม `vercel.json` โปรเจกต์ใช้ `app.py` เป็นจุดเริ่มต้น [Vercel New Project](https://vercel.com/new)
 2. ใช้ **Production Branch** เป็น `main` หลังเชื่อม GitHub แล้ว Vercel จะสร้าง Production Deployment จาก commit ที่ push เข้า `main` และ Preview Deployment จาก branch อื่น โดยใช้การตั้งค่า Git Integration ของโปรเจกต์ [Vercel GitHub Integration](https://vercel.com/docs/git/vercel-for-github)
-3. กด **Deploy** เพื่อเปิดหน้าเดโมจาก URL ของ Vercel หน้าเดโมแสดงอีเมลสมมติ 11 ฉบับ รวม 12 นัดและ 6 สรุปทันที
+3. กด **Deploy** เพื่อเปิดหน้าเดโมจาก URL ของ Vercel ทุกคนเปิดดูอีเมลสมมติ 11 ฉบับ รวม 12 นัดและ 6 สรุปได้ทันทีโดยไม่ต้องล็อกอิน
 
 ### เปิดส่ง LINE จริงบน Production
 
@@ -30,15 +30,28 @@ uv run --frozen --env-file .env python -m interview_assistant serve --port 3000
 | ตัวแปร | ค่า |
 | --- | --- |
 | `DATABASE_URL` | Connection string ของ PostgreSQL ค่าจาก integration ที่ใช้ชื่อ `POSTGRES_URL` ใช้ได้เช่นกัน |
-| `DASHBOARD_PASSWORD` | รหัสผ่านสำหรับเข้าแดชบอร์ด ใช้ชื่อผู้ใช้ `demo` |
+| `DASHBOARD_PASSWORD` | ค่าสุ่มสำหรับสร้างลิงก์ส่วนตัวและเซสชันแดชบอร์ด ใช้ค่าสุ่มอย่างน้อย 32 ตัวอักษร |
 | `LINE_CHANNEL_ACCESS_TOKEN` | Token ของ LINE Official Account จาก LINE Developers |
 | `LINE_RECIPIENT_ID` | User ID หรือ Group ID ของปลายทางที่ทดสอบไว้ |
 | `GEMINI_API_KEY` | Key สำหรับอ่านเมลข้อความอิสระ ตั้งเมื่อจะใช้ Gemini |
 | `MAILPIT_URL` | URL ของ Mailpit ที่ Vercel เข้าถึงได้ ตั้งเมื่อจะใช้กล่องเมลทดสอบ |
 
-หลังบันทึกตัวแปร ให้ **Redeploy** ที่ Production เข้าด้วยชื่อผู้ใช้ `demo` แล้วกด **โหลดชุดเดโม** เพื่อเตรียมสรุปในฐานข้อมูล Production ปุ่ม **Final · ส่ง LINE** ส่งข้อความไปยังปลายทางที่ตั้งไว้ ฐานข้อมูลเก็บ Message-ID และสถานะการส่งข้ามการ deploy
+หลังบันทึกตัวแปร ให้ **Redeploy** ที่ Production แล้วเปิดลิงก์ส่วนตัว ดูค่า `DASHBOARD_ACCESS_LINK` ใน Vercel สำหรับโปรเจกต์ที่ตั้งค่าไว้แล้ว ลิงก์เปิดเซสชันส่ง LINE ในเบราว์เซอร์ได้นาน 8 ชั่วโมง
 
-เมื่อยังไม่ได้ตั้ง PostgreSQL หรือรหัสผ่าน หน้า Vercel จะอยู่ในโหมดเดโมสำหรับดูสรุปจากอีเมลสมมติ เปิดส่งจริงเมื่อใส่ค่าข้างต้นครบ ส่วนเครื่องพัฒนายังใช้ SQLite ตามคำสั่ง `serve` เดิม
+สำหรับโปรเจกต์ใหม่หรือหลังเปลี่ยน `DASHBOARD_PASSWORD` ให้สร้างลิงก์ใหม่จากค่าที่ตั้งใน Vercel เก็บลิงก์ไว้สำหรับผู้มีสิทธิ์ส่ง LINE
+
+```sh
+uv run --frozen python -c '
+from getpass import getpass
+from interview_assistant.web import dashboard_link_token
+
+url = input("Production URL ").rstrip("/")
+token = dashboard_link_token(getpass("DASHBOARD_PASSWORD "))
+print(f"{url}/#access={token}")
+'
+```
+
+ในเซสชันส่วนตัว กด **โหลดชุดเดโม** เพื่อเตรียมสรุปในฐานข้อมูล Production ปุ่ม **Final · ส่ง LINE** ส่งข้อความไปยังปลายทางที่ตั้งไว้ ฐานข้อมูลเก็บ Message-ID และสถานะการส่งข้ามการ deploy
 
 ## เดโมจากไฟล์อีเมล
 
