@@ -6,7 +6,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from interview_assistant.delivery import DeliveryError
+from interview_assistant.delivery import DeliveryError, Routes
+from interview_assistant.extraction import extract
+from interview_assistant.mailbox import Mail
+from interview_assistant.store import Store
 from interview_assistant.web import DEMO_INBOX, create_app
 
 
@@ -74,7 +77,9 @@ class DashboardTests(unittest.TestCase):
                 self.assertIn("Candidate A", source["body"])
 
     def test_reimport_backfills_original_for_a_database_from_before_source_storage(self):
-        raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()
+        raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes().replace(
+            b"Message-ID: <ai-engineer-30@example.test>", b"Message-ID: <legacy-upload@example.test>",
+        )
         with TemporaryDirectory() as temporary, patch.dict("os.environ", {}, clear=True):
             database = Path(temporary) / "web.sqlite3"
             client = create_app(database).test_client()
@@ -95,6 +100,27 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(reimported["result"]["duplicates"], 1)
             self.assertEqual(reimported["state"]["appointments"], 1)
             self.assertEqual(client.get("/api/source", query_string={"id": email_id}).status_code, 200)
+
+    def test_dashboard_restores_legacy_demo_source_and_keeps_delivery_history(self):
+        mail = Mail.parse((DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes())
+        with TemporaryDirectory() as temporary, patch.dict("os.environ", {}, clear=True):
+            database = Path(temporary) / "web.sqlite3"
+            with closing(Store(database)) as store:
+                store.record(mail.identifier, extract(mail))
+                _, deliveries = store.queue(Routes({}, "U" + "a" * 32))
+                store.mark_sent(deliveries[0].retry_key)
+                history = store.delivery_history()
+                self.assertIsNone(store.source(mail.identifier))
+
+            client = create_app(database).test_client()
+            state = client.get("/api/state").get_json()["state"]
+            self.assertEqual((state["emails"], state["appointments"], state["sent"], state["waiting"]), (1, 1, 1, 0))
+            self.assertTrue(state["sources"][0]["available"])
+            self.assertEqual(state["sources"][0]["subject"], mail.subject)
+            source = client.get("/api/source", query_string={"id": mail.identifier}).get_json()["source"]
+            self.assertEqual(source["body"], mail.display_body())
+            with closing(Store(database)) as store:
+                self.assertEqual(store.delivery_history(), history)
 
     def test_line_error_explains_failed_send_and_keeps_message_queued(self):
         raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()

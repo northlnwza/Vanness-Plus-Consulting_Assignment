@@ -225,6 +225,8 @@ def create_app(
     @app.get("/api/state")
     def get_state():
         with (nullcontext() if g.demo_only else lock), open_store() as store:
+            if not g.demo_only:
+                store.restore_missing_sources(read_files(demo_inbox))
             return jsonify(state=state(store), token=g.write_token)
 
     @app.get("/api/source")
@@ -234,6 +236,9 @@ def create_app(
             return jsonify(error="เลือกอีเมลต้นทางก่อนเปิดดู"), 400
         with open_store() as store:
             source = store.source(email_id)
+            if source is None and not g.demo_only:
+                store.restore_missing_sources(read_files(demo_inbox))
+                source = store.source(email_id)
             if source is None:
                 return jsonify(error="นำเข้าอีเมลต้นทางอีกครั้งเพื่อเปิดอ่าน"), 404
             return jsonify(source=source_preview(source))

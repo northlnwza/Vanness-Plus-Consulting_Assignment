@@ -1,5 +1,6 @@
 """Persist processed email, review items and queued LINE deliveries."""
 
+from collections.abc import Iterable
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,14 +133,29 @@ class Store:
     def has_email(self, email_id: str) -> bool:
         return self._execute("SELECT 1 FROM emails WHERE id = ?", (email_id,)).fetchone() is not None
 
-    def remember_source(self, mail: Mail) -> None:
+    def remember_source(self, mail: Mail) -> bool:
         values = tuple(value.replace("\x00", "\ufffd") for value in (mail.subject, mail.sender, mail.display_body()))
         with self._transaction():
-            self._execute(
+            added = self._execute(
                 "INSERT INTO email_sources (id, subject, sender, body) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(id) DO NOTHING",
                 (mail.identifier, *values),
             )
+        return added.rowcount == 1
+
+    def restore_missing_sources(self, originals: Iterable[Mail]) -> int:
+        rows = self._execute(
+            "SELECT e.id FROM emails e WHERE NOT EXISTS (SELECT 1 FROM email_sources s WHERE s.id = e.id)"
+        )
+        missing = {row["id"] for row in rows}
+        if not missing:
+            return 0
+
+        restored = 0
+        for mail in originals:
+            if mail.identifier in missing and self.remember_source(mail):
+                restored += 1
+        return restored
 
     def sources(self):
         return self._execute(
