@@ -53,7 +53,7 @@ def selected_email_ids(value, *, allow_empty: bool = False) -> tuple[str, ...]:
     if not isinstance(value, list) or len(value) > 30 or (not value and not allow_empty) or any(
         not isinstance(item, str) or not item or "\x00" in item or len(item) > 998 for item in value
     ):
-        raise ValueError("เลือกอีเมลตัวอย่าง 1–30 ฉบับ")
+        raise ValueError("Select up to 30 sample emails")
     return tuple(dict.fromkeys(value))
 
 
@@ -242,7 +242,7 @@ def create_app(
         )
         if not hosted and dashboard_password and not basic_access:
             return (
-                jsonify(error="กรอกชื่อผู้ใช้ demo และรหัสผ่านแดชบอร์ด"),
+                jsonify(error="Sign in as demo with the dashboard password."),
                 401,
                 {"WWW-Authenticate": 'Basic realm="Interview Assistant", charset="UTF-8"'},
             )
@@ -251,9 +251,9 @@ def create_app(
         g.write_token = "public-demo" if g.demo_only else write_token
         if request.method == "POST" and request.endpoint != "activate_access":
             if g.demo_only and request.endpoint == "send":
-                return jsonify(error="เปิดลิงก์ส่วนตัวเพื่อส่ง LINE", access_required=True), 409
+                return jsonify(error="Open your private link to send.", access_required=True), 409
             if not compare_digest(request.headers.get("X-Dashboard-Token", "").encode(), g.write_token.encode()):
-                return jsonify(error="กรุณาโหลดหน้าเดโมใหม่ก่อนดำเนินการ"), 403
+                return jsonify(error="Reload the page and try again."), 403
 
     @app.after_request
     def response_headers(response):
@@ -265,13 +265,13 @@ def create_app(
 
     @app.errorhandler(413)
     def upload_too_large(_error):
-        return jsonify(error=f"ไฟล์อีเมลรวมกันได้ไม่เกิน {limit_mb} MB ต่อรอบ"), 413
+        return jsonify(error=f"Upload up to {limit_mb} MB at a time."), 413
 
     @app.errorhandler(psycopg.Error)
     @app.errorhandler(sqlite3.Error)
     def database_unavailable(error):
         app.logger.warning("Dashboard database request failed (%s)", type(error).__name__)
-        return jsonify(error="เชื่อมต่อฐานข้อมูลไม่สำเร็จ กรุณาลองใหม่"), 503
+        return jsonify(error="Database unavailable. Try again."), 503
 
     @app.get("/")
     def index():
@@ -280,11 +280,11 @@ def create_app(
     @app.post("/api/access")
     def activate_access():
         if not link_token or not database_url:
-            return jsonify(error="ตั้งค่าแดชบอร์ดและฐานข้อมูลก่อนเปิดลิงก์ส่วนตัว"), 409
+            return jsonify(error="Set up the dashboard and database to use a private link."), 409
         payload = request.get_json(silent=True)
         token = payload.get("access") if isinstance(payload, dict) else None
         if not isinstance(token, str) or not compare_digest(token.encode(), link_token.encode()):
-            return jsonify(error="ลิงก์ส่วนตัวใช้ไม่ได้ กรุณาคัดลอกลิงก์ล่าสุดจาก Vercel"), 403
+            return jsonify(error="Open a current private link."), 403
         session.clear()
         session["dashboard_access"] = True
         session.permanent = True
@@ -307,11 +307,11 @@ def create_app(
     def get_source():
         email_id = request.args.get("id", "")
         if not email_id or "\x00" in email_id:
-            return jsonify(error="เลือกอีเมลต้นทางก่อนเปิดดู"), 400
+            return jsonify(error="Select an email to preview."), 400
         if g.demo_only or request.args.get("originals") == "1":
             example = example_catalog().get(email_id)
             if example is None:
-                return jsonify(error="ไม่พบอีเมลต้นฉบับในชุดเดโม"), 404
+                return jsonify(error="Sample email unavailable."), 404
             mail, _ = example
             return jsonify(source=source_preview(source_header(mail) | {"body": mail.display_body()}))
         with open_store() as store:
@@ -320,16 +320,16 @@ def create_app(
                 store.restore_missing_sources(read_files(demo_inbox))
                 source = store.source(email_id)
             if source is None:
-                return jsonify(error="นำเข้าอีเมลต้นทางอีกครั้งเพื่อเปิดอ่าน"), 404
+                return jsonify(error="Import the email again to view its source."), 404
             return jsonify(source=source_preview(source))
 
     @app.post("/api/import")
     def import_email():
         source = request.form.get("source")
         if source not in {"demo", "selected", "mailpit", "upload", "text"}:
-            return jsonify(error="เลือกแหล่งอีเมลก่อนประมวลผล"), 400
+            return jsonify(error="Choose an email source."), 400
         if source == "mailpit" and (g.demo_only or not mailpit_url):
-            return jsonify(error="เปิดลิงก์ส่วนตัวและตั้ง MAILPIT_URL ก่อนอ่านจาก Mailpit"), 409
+            return jsonify(error="Set up Mailpit and open your private link to read its inbox."), 409
 
         messages = []
         email_ids = None
@@ -341,7 +341,7 @@ def create_app(
             if not 1 <= len(uploaded) <= 30 or any(
                 Path(item.filename or "").suffix.lower() not in UPLOAD_TYPES for item in uploaded
             ):
-                return jsonify(error="เลือกไฟล์ .eml หรือ .txt จำนวน 1–30 ไฟล์"), 400
+                return jsonify(error="Choose up to 30 .eml or .txt files."), 400
             try:
                 for item in uploaded:
                     raw = item.read()
@@ -350,15 +350,15 @@ def create_app(
                     else:
                         messages.append(Mail.parse(raw))
             except (OSError, ValueError):
-                return jsonify(error="เปิดไฟล์ไม่ได้ ตรวจว่าเป็นอีเมล .eml หรือข้อความ .txt แบบ UTF-8"), 400
+                return jsonify(error="Upload valid .eml or UTF-8 .txt files."), 400
         elif source == "text":
             text = request.form.get("text", "")
             if not text.strip() or len(text) > MAIL_TEXT_LIMIT:
-                return jsonify(error=f"วางข้อความอีเมล 1–{MAIL_TEXT_LIMIT:,} ตัวอักษร"), 400
+                return jsonify(error=f"Paste an email body of up to {MAIL_TEXT_LIMIT:,} characters."), 400
             try:
                 messages.append(Mail.from_text(text, request.form.get("subject", "")))
             except ValueError:
-                return jsonify(error="วางเนื้อหาอีเมลในช่องข้อความ"), 400
+                return jsonify(error="Paste an email body."), 400
         elif source == "demo":
             messages = read_files(demo_inbox)
         elif source == "selected":
@@ -382,7 +382,7 @@ def create_app(
                     if set(demo_results) != set(previous_ids):
                         raise ValueError("Public preview needs the results for the previously read examples")
             except ValueError:
-                return jsonify(error="ตรวจรายการอีเมลและผลที่อ่านไว้ในกอง แล้วลองอีกครั้ง"), 400
+                return jsonify(error="Check the selected emails and try again."), 400
 
         guard = nullcontext() if g.demo_only else lock
         agent_context = configured_agent() if not g.demo_only and (messages or source == "mailpit") else nullcontext()
@@ -395,16 +395,16 @@ def create_app(
                         if extraction is not None:
                             store.record(email_id, extraction)
                 elif previous_ids and not set(previous_ids).issubset(row["id"] for row in store.sources()):
-                    return jsonify(error="ไม่พบผลเดิมของอีเมลบางฉบับ กรุณาเริ่มรอบใหม่"), 409
+                    return jsonify(error="Some results are unavailable. Start a new round."), 409
                 if source == "mailpit":
                     with httpx.Client(base_url=mailpit_url, timeout=10) as inbox:
                         result = ingest(store, read_mailpit(inbox), agent, readings=readings)
                 else:
                     result = ingest(store, messages, agent, readings=readings, reread=source == "selected")
             except httpx.HTTPError:
-                return jsonify(error="อ่าน Mailpit ไม่สำเร็จ ตรวจว่าเปิดกล่องทดสอบแล้ว"), 502
+                return jsonify(error="Check that Mailpit is running and try again."), 502
             except (OSError, ValueError):
-                return jsonify(error="อ่านอีเมลชุดนี้ไม่สำเร็จ ตรวจรูปแบบไฟล์แล้วลองอีกครั้ง"), 400
+                return jsonify(error="Check the email format and try again."), 400
             response = {
                 "state": state(store, email_ids),
                 "readings": [reading_payload(reading) for reading in readings],
@@ -432,7 +432,7 @@ def create_app(
     def send():
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("preview_version"), str):
-            return jsonify(error="เปิดตัวอย่างสรุปล่าสุดก่อนส่ง"), 400
+            return jsonify(error="Review the LINE preview before sending."), 400
         try:
             email_ids = selected_email_ids(payload["email_ids"]) if payload.get("email_ids") is not None else None
             round_value = payload.get("demo_round")
@@ -440,14 +440,14 @@ def create_app(
             if demo_round and email_ids is None:
                 raise ValueError("Select the emails for this demo round")
         except ValueError:
-            return jsonify(error="เลือกอีเมลใหม่ก่อนส่ง"), 400
+            return jsonify(error="Select the emails again before sending."), 400
 
         with lock, open_store(demo_round) as store:
             current = state(store, email_ids)
             if payload["preview_version"] != current["preview_version"]:
-                return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=current), 409
+                return jsonify(error="Review the updated LINE preview before sending.", state=current), 409
             if not current["can_send"]:
-                return jsonify(error="ตรวจสถานะปลายทาง LINE และรายการรอส่ง", state=current), 409
+                return jsonify(error="Check the pending messages and LINE recipients.", state=current), 409
 
             token, routes = line_config()
             errors = []
@@ -458,7 +458,7 @@ def create_app(
                         errors=errors, email_ids=email_ids,
                     )
             except PreviewChanged:
-                return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=state(store, email_ids)), 409
+                return jsonify(error="Review the updated LINE preview before sending.", state=state(store, email_ids)), 409
             return jsonify(state=state(store, email_ids), sent=sent, failed=failed, errors=errors)
 
     return app

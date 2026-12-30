@@ -1,43 +1,42 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Interview Assistant · อีเมลนัดสัมภาษณ์</title>
+  <title>Interview Assistant</title>
   <link rel="stylesheet" href="/assets/dashboard.css">
   <script src="/assets/dashboard.js" defer></script>
 </head>
 <body>
   <main class="dashboard inbox-only" id="dashboard">
     <header class="page-header">
-      <h1>อีเมลนัดสัมภาษณ์</h1>
-      <button type="button" class="text-button" id="restart-button" hidden>เริ่มรอบใหม่</button>
+      <h1>Interview Assistant</h1>
+      <button type="button" class="text-button" id="restart-button" hidden>New round</button>
     </header>
 
     <form class="card source-form" id="source-form">
       <div class="toolbar">
-        <button type="button" class="text-button" id="source-toggle" aria-expanded="false" aria-controls="source-options">เปลี่ยนแหล่งอีเมล</button>
-        <div class="source-options" id="source-options" role="group" aria-label="เลือกแหล่งอีเมล" hidden>
-          <label><input type="radio" name="source" value="demo" checked><span>ชุดตัวอย่าง</span></label>
+        <button type="button" class="text-button" id="source-toggle" aria-expanded="false" aria-controls="source-options">Email source</button>
+        <div class="source-options" id="source-options" role="group" aria-label="Email source" hidden>
+          <label><input type="radio" name="source" value="demo" checked><span>Samples</span></label>
           <label><input type="radio" name="source" value="mailpit"><span>Mailpit</span></label>
-          <label><input type="radio" name="source" value="upload"><span>อัปโหลดไฟล์</span></label>
-          <label><input type="radio" name="source" value="text"><span>วางข้อความ</span></label>
+          <label><input type="radio" name="source" value="upload"><span>Upload files</span></label>
+          <label><input type="radio" name="source" value="text"><span>Paste text</span></label>
         </div>
-        <button type="submit" id="import-button" class="button button-dark" disabled hidden>อ่านอีเมล</button>
+        <button type="submit" id="import-button" class="button button-dark" disabled hidden>Process</button>
       </div>
       <label class="upload-field" id="upload-field" hidden>
-        เลือกไฟล์ .eml หรือ .txt
+        Email files (.eml or .txt)
         <input id="emails" type="file" name="emails" accept=".eml,.txt,message/rfc822,text/plain" multiple>
       </label>
       <div class="text-field" id="text-field" hidden>
-        <label for="email-subject">หัวข้ออีเมล (ถ้ามี)</label>
+        <label for="email-subject">Subject (optional)</label>
         <input id="email-subject" name="subject" type="text" maxlength="500">
-        <label for="email-text">ข้อความอีเมล</label>
+        <label for="email-text">Email body</label>
         <textarea id="email-text" name="text" rows="5" maxlength="60000"></textarea>
-        <button type="button" class="text-button" id="sample-text">ใส่ข้อความตัวอย่าง</button>
+        <button type="button" class="text-button" id="sample-text">Use sample</button>
       </div>
-      <p class="hint" id="gemini-hint" hidden></p>
     </form>
 
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
@@ -46,49 +45,48 @@
       <div class="sources-column">
         <section class="card source-card" id="source-card" aria-labelledby="list-heading">
           <header class="panel-header">
-            <h2 id="list-heading">อีเมลต้นฉบับ</h2>
-            <input type="search" id="search" aria-label="ค้นหาหัวข้อหรือผู้ส่ง" placeholder="ค้นหาหัวข้อหรือผู้ส่ง">
+            <h2 id="list-heading">Emails</h2>
+            <input type="search" id="search" aria-label="Search by subject or sender" placeholder="Search emails">
             <div class="selection-tools">
-              <select id="source-filter" aria-label="รูปแบบอีเมล">
-                <option value="all">ทุกอีเมล</option>
-                <option value="free-form">ตัวอย่างข้อความอิสระ</option>
+              <select id="source-filter" aria-label="Email format">
+                <option value="all">All emails</option>
+                <option value="free-form">Free-form</option>
               </select>
-              <button type="button" class="text-button" id="queue-visible">เข้าคิวทั้งหมดที่แสดง</button>
+              <button type="button" class="text-button" id="queue-visible">Add all shown</button>
             </div>
           </header>
-          <ul class="source-list" id="source-list"><li class="empty">กำลังโหลดอีเมล…</li></ul>
+          <ul class="source-list" id="source-list"><li class="empty">Loading emails…</li></ul>
         </section>
 
         <section class="card email-preview" aria-labelledby="email-preview-heading">
           <header class="panel-header">
-            <h2 id="email-preview-heading">เลือกอีเมลเพื่อเปิดอ่าน</h2>
+            <h2 id="email-preview-heading">Email preview</h2>
             <p id="email-preview-sender" hidden></p>
           </header>
           <pre id="email-preview-body"></pre>
-          <p class="hint email-preview-hint" id="email-preview-hint" hidden>แสดงเนื้อหาช่วงต้นของอีเมล</p>
+          <p class="hint email-preview-hint" id="email-preview-hint" hidden>Preview truncated</p>
         </section>
       </div>
 
       <section class="card analysis-panel" id="analysis-panel" aria-labelledby="analysis-heading" hidden>
         <header class="panel-header analysis-header">
           <div>
-            <h2 id="analysis-heading">กองประมวลผล</h2>
+            <h2 id="analysis-heading">Processing queue</h2>
             <p id="run-stats" role="status"></p>
           </div>
-          <button type="submit" form="source-form" class="button button-dark" id="process-button" disabled hidden>ประมวลผล</button>
+          <button type="submit" form="source-form" class="button button-dark" id="process-button" disabled hidden>Process</button>
         </header>
         <ul class="analysis-content" id="analysis-content"></ul>
       </section>
 
       <section class="card line-preview" id="line-preview" aria-labelledby="preview-heading" hidden>
         <header class="panel-header line-header">
-          <h2 id="preview-heading">ตัวอย่างข้อความ LINE</h2>
-          <p>เวลา Asia/Bangkok</p>
+          <h2 id="preview-heading">LINE preview</h2>
         </header>
         <div class="line-messages" id="line-messages"></div>
         <footer class="send-area">
           <p class="hint" id="send-detail"></p>
-          <button type="button" class="button button-line" id="send-button" aria-describedby="send-detail" disabled>ส่ง LINE</button>
+          <button type="button" class="button button-line" id="send-button" aria-describedby="send-detail" disabled>Send to LINE</button>
         </footer>
       </section>
     </div>

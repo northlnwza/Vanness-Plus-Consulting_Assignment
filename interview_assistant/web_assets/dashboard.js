@@ -15,14 +15,18 @@ const model = {
   readings: new Map(),
   previews: new Map(),
 };
-const dateFormat = new Intl.DateTimeFormat("th-TH-u-ca-gregory", {
+const dateFormat = new Intl.DateTimeFormat("en-GB", {
   dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok",
 });
 const importLabels = {
-  mailpit: "อ่าน Mailpit", upload: "อ่านไฟล์อีเมล", text: "อ่านข้อความ",
+  mailpit: "Read Mailpit", upload: "Process files", text: "Process text",
 };
-const methods = { html_table: "Python · ตาราง", labeled_text: "Python · ฟิลด์", ai: "Gemini · ข้อความอิสระ" };
-const statuses = { ready: "รอส่ง", queued: "อยู่ในคิว", sent: "ส่งแล้ว" };
+const methods = { html_table: "Python (table)", labeled_text: "Python (fields)" };
+const statuses = { ready: "Ready", queued: "Queued", sent: "Sent" };
+
+function countLabel(count, unit) {
+  return count + " " + unit + (count === 1 ? "" : "s");
+}
 
 function node(tag, className, value) {
   const element = document.createElement(tag);
@@ -41,7 +45,9 @@ function notice(message, tone = "info") {
 async function getJson(path, options) {
   const url = new URL(path, window.location.href);
   if (model.preview) url.searchParams.set("preview", "1");
-  const response = await fetch(url, options);
+  const response = await fetch(url, options).catch(() => {
+    throw new Error("Connection failed. Try again.");
+  });
   const data = await response.json().catch(() => ({}));
   if (data.inbox) model.inbox = data.inbox;
   if (data.token) model.token = data.token;
@@ -52,7 +58,7 @@ async function getJson(path, options) {
   if (data.source_previews) {
     for (const [id, preview] of Object.entries(data.source_previews)) model.previews.set(id, preview);
   }
-  if (!response.ok) throw new Error(data.error || "ติดต่อเซิร์ฟเวอร์ไม่สำเร็จ");
+  if (!response.ok) throw new Error(data.error || "Request failed. Try again.");
   return data;
 }
 
@@ -86,7 +92,7 @@ function visibleSources(sources) {
 }
 
 function sourceTitle(item) {
-  return item.subject || "อีเมลไม่มีหัวข้อ";
+  return item.subject || "No subject";
 }
 
 function showSourceOptions(open) {
@@ -99,7 +105,6 @@ function openEmailButton(item, list) {
   open.type = "button";
   open.setAttribute("aria-current", String(item.id === model.sourceId));
   open.append(node("strong", "", sourceTitle(item)));
-  if (item.free_form) open.append(node("small", "sample-format", "ข้อความอิสระ"));
   open.addEventListener("click", () => {
     model.sourceId = item.id;
     render();
@@ -139,16 +144,16 @@ function renderSourceList(sources, demo) {
   list.replaceChildren();
   byId("queue-visible").disabled = !!model.busy || !sources.length;
   if (!sources.length) {
-    list.append(node("li", "empty", model.inbox ? "ไม่มีอีเมลเหลือในรายการนี้" : "กำลังโหลดอีเมล…"));
+    list.append(node("li", "empty", model.inbox ? "No emails to show." : "Loading emails…"));
     return;
   }
   for (const item of sources) {
     const row = node("li", "source-row");
     row.classList.toggle("active", item.id === model.sourceId);
-    const move = node("button", "queue-button", "เข้าคิว →");
+    const move = node("button", "queue-button", "Add");
     move.type = "button";
     move.disabled = !!model.busy;
-    move.setAttribute("aria-label", "เข้าคิว " + sourceTitle(item));
+    move.setAttribute("aria-label", "Queue " + sourceTitle(item));
     move.addEventListener("click", () => queueEmails([item]));
     row.append(openEmailButton(item, list), move);
     list.append(row);
@@ -160,22 +165,22 @@ function renderSourcePreview(item) {
   const sender = byId("email-preview-sender");
   const body = byId("email-preview-body");
   const hint = byId("email-preview-hint");
-  byId("email-preview-heading").textContent = item ? sourceTitle(item) : "เลือกอีเมลเพื่อเปิดอ่าน";
-  sender.textContent = item?.sender ? "จาก " + item.sender : "";
+  byId("email-preview-heading").textContent = item ? sourceTitle(item) : "Email preview";
+  sender.textContent = item?.sender ? "From " + item.sender : "";
   sender.hidden = !sender.textContent;
   hint.hidden = true;
   if (!item || !item.available) {
-    body.textContent = item ? "อัปโหลดไฟล์ต้นฉบับเพื่อเปิดอ่าน" : "ข้อความต้นฉบับจะแสดงที่นี่";
+    body.textContent = item ? "Source unavailable." : "";
     return;
   }
   const previews = model.previews;
   const preview = previews.get(item.id);
   if (preview && !preview.loading) {
-    body.textContent = preview.error || preview.body || "อีเมลฉบับนี้ไม่มีข้อความ";
+    body.textContent = preview.error || preview.body || "Empty email.";
     hint.hidden = !preview.truncated;
     return;
   }
-  body.textContent = "กำลังเปิดอีเมล…";
+  body.textContent = "Loading email…";
   if (preview) return;
   previews.set(item.id, { loading: true });
   const query = new URLSearchParams({ id: item.id });
@@ -188,43 +193,31 @@ function renderSourcePreview(item) {
     });
 }
 
-function reasonText(reason) {
-  return reason.replace(/^Row (\d+): /, "รายการที่ $1 · ")
-    .replace("Missing interview date or time", "วันหรือเวลานัดไม่ครบ")
-    .replace("AI fields could not be verified against the email body", "ตรวจยืนยันข้อมูลกับต้นฉบับไม่ได้");
-}
-
 function renderReadingDetails(reading, content) {
-  if (reading.already_saved && reading.method) {
-    content.append(node("p", "hint", "คิว LINE ใช้รายการที่บันทึกจากรอบก่อน"));
-  }
   if (reading.error) {
     let message = reading.error;
     if (message.includes("GEMINI_API_KEY")) {
-      message = model.inbox?.demo_only ? "เปิดลิงก์ส่วนตัวเพื่อประมวลผลด้วย Gemini" : "ตั้ง GEMINI_API_KEY สำหรับเซิร์ฟเวอร์นี้";
+      message = model.inbox?.demo_only ? "Open your private link to use Gemini." : "Set up Gemini to process this email.";
     }
     content.append(node("p", "review-note", message));
   }
-  for (const reason of reading.reviews) content.append(node("p", "review-note", reasonText(reason)));
-  if (reading.relevant === false) content.append(node("p", "hint", "ข้ามอีเมลฉบับนี้ตามหัวข้อ"));
+  for (const reason of reading.reviews) content.append(node("p", "review-note", reason));
   for (const appointment of reading.appointments) {
     const card = node("article", "appointment");
     card.append(node("h3", "", appointment.name), node("p", "", appointment.position),
       node("p", "appointment-time", dateFormat.format(new Date(appointment.starts_at))));
-    if (appointment.source_quote) {
-      card.append(node("small", "", "ข้อความอ้างอิง"), node("blockquote", "", appointment.source_quote));
-    }
+    if (appointment.source_quote) card.append(node("blockquote", "", appointment.source_quote));
     content.append(card);
   }
 }
 
 function readingStatus(reading, running) {
-  if (running) return ["running", "กำลังประมวลผล"];
-  if (!reading) return ["waiting", "รอประมวลผล"];
-  if (reading.error) return ["review", "อ่านไม่สำเร็จ"];
-  if (reading.reviews.length) return ["review", "รอตรวจ"];
-  if (reading.relevant === false) return ["skipped", "ข้ามแล้ว"];
-  return ["done", "ประมวลผลแล้ว"];
+  if (running) return ["running", "Processing"];
+  if (!reading) return ["waiting", "Queued"];
+  if (reading.error) return ["review", "Failed"];
+  if (reading.reviews.length) return ["review", "Needs review"];
+  if (reading.relevant === false) return ["skipped", "Skipped"];
+  return ["done", "Processed"];
 }
 
 function renderAnalysis(queue, demo, show) {
@@ -238,16 +231,16 @@ function renderAnalysis(queue, demo, show) {
   const running = demo && model.busy === "import" ? emailsToProcess() : [];
   const calls = readings.reduce((total, reading) => total + (reading?.gemini_calls || 0), 0);
   const stats = [];
-  if (completed) stats.push("ประมวลผลแล้ว " + completed + " ฉบับ");
-  if (running.length) stats.push("กำลังประมวลผล " + running.length + " ฉบับ");
-  else if (pending) stats.push("รอ " + pending + " ฉบับ");
-  if (failed) stats.push("อ่านไม่สำเร็จ " + failed + " ฉบับ");
-  if (readings.some(Boolean)) stats.push("Gemini รวม " + calls + " ครั้ง");
+  if (completed) stats.push(completed + " processed");
+  if (running.length) stats.push(running.length + " processing");
+  else if (pending) stats.push(pending + " queued");
+  if (failed) stats.push(failed + " failed");
+  if (readings.some(Boolean)) stats.push(countLabel(calls, "Gemini call"));
   byId("run-stats").textContent = stats.join(" · ");
   const list = byId("analysis-content");
   const scrollTop = list.scrollTop;
   list.replaceChildren();
-  if (!queue.length) list.append(node("li", "empty", "ไม่มีอีเมลในรอบนี้"));
+  if (!queue.length) list.append(node("li", "empty", "No emails in this round."));
   for (const item of queue) {
     const reading = results.get(item.id);
     const active = item.id === model.sourceId;
@@ -256,10 +249,10 @@ function renderAnalysis(queue, demo, show) {
     const header = node("div", "reading-header");
     header.append(openEmailButton(item, list));
     if (demo) {
-      const moveBack = node("button", "text-button move-back", "คืนต้นฉบับ");
+      const moveBack = node("button", "text-button move-back", "Remove");
       moveBack.type = "button";
       moveBack.disabled = !!model.busy;
-      moveBack.setAttribute("aria-label", "คืนต้นฉบับ " + sourceTitle(item));
+      moveBack.setAttribute("aria-label", "Remove " + sourceTitle(item) + " from queue");
       moveBack.addEventListener("click", () => returnEmail(item));
       header.append(moveBack);
     }
@@ -268,12 +261,12 @@ function renderAnalysis(queue, demo, show) {
     meta.append(node("span", "tag " + status, label));
     card.append(header, meta);
     if (reading) {
-      const method = methods[reading.method] || (reading.gemini_calls ? methods.ai
-        : reading.error ? "ข้อความอิสระ"
-        : reading.already_saved ? "ใช้ผลที่บันทึกไว้" : "อีเมลทั่วไป");
-      const summary = [method, "Gemini " + reading.gemini_calls + " ครั้ง"];
-      if (reading.appointments.length) summary.push(reading.appointments.length + " นัด");
-      meta.append(node("span", "hint", summary.join(" · ")));
+      const summary = [];
+      if (reading.gemini_calls) summary.push(countLabel(reading.gemini_calls, "Gemini call"));
+      else if (methods[reading.method]) summary.push(methods[reading.method]);
+      else if (reading.already_saved) summary.push("Saved result");
+      if (reading.appointments.length) summary.push(countLabel(reading.appointments.length, "interview"));
+      if (summary.length) meta.append(node("span", "hint", summary.join(" · ")));
       if (active) {
         const details = node("div", "reading-details");
         renderReadingDetails(reading, details);
@@ -298,32 +291,33 @@ function renderLine(show) {
     const heading = node("header", "message-heading");
     heading.append(node("h3", "", message.position), node("span", "tag " + message.status, statuses[message.status]));
     card.append(heading);
-    if (message.recipient) card.append(node("small", "", "ถึง " + message.recipient));
+    if (message.recipient) card.append(node("small", "", "To " + message.recipient));
     card.append(node("pre", "", message.text));
     list.append(card);
   }
   if (!messages.length) {
-    let emptyText = "ตัวอย่างจะแสดงเมื่ออัปเดตผลของกองนี้";
-    if (state?.sent_appointments || state?.other_pending_appointments) emptyText = "ไม่มีข้อความใหม่ในชุดที่เลือก";
-    else if (state) emptyText = "ยังไม่มีนัดที่พร้อมทำสรุป";
+    let emptyText = "Process emails to preview messages.";
+    if (state?.other_pending_appointments) emptyText = "No new messages.";
+    else if (state?.sent_appointments) emptyText = "Interviews already sent.";
+    else if (state) emptyText = "No interviews to send.";
     list.append(node("p", "empty", emptyText));
   }
-  let text = state ? "ชุดนี้ไม่มีข้อความรอส่ง" : "";
-  if (state?.demo_only) text = "เปิดลิงก์ส่วนตัว (DASHBOARD_ACCESS_LINK) แล้วประมวลผลอีเมลเพื่อส่ง LINE";
-  else if (state?.setup_required?.length) text = "ตั้งค่า " + state.setup_required.join(", ");
-  else if (state?.invalid_line_routes || (state?.waiting && !state.destinations_ready)) text = "ตรวจค่าผู้รับ LINE ของแต่ละตำแหน่ง";
-  else if (state?.waiting) text = "ส่งตามข้อความและผู้รับที่แสดง";
-  else if (state?.other_pending_appointments) text = "เลือกอีเมลให้ครบตามชุดที่ค้างส่งเพื่อลองส่งข้อความนั้นอีกครั้ง";
-  else if (state?.sent_appointments) {
-    text = state.demo_round ? "นัดที่เลือกส่งแล้วในรอบนี้ · กดเริ่มรอบใหม่เพื่อทดสอบอีกครั้ง" : "นัดที่เลือกเคยส่งแล้ว";
+  let text = "";
+  if (state?.waiting) {
+    if (state.demo_only) text = "Open your private link to send.";
+    else if (state.setup_required?.length) text = "Set up LINE to send.";
+    else if (state.invalid_line_routes || !state.destinations_ready) text = "Check LINE recipients.";
+  } else if (state?.other_pending_appointments) {
+    text = "Select the full batch to retry.";
+  } else if (state?.sent_appointments && state.demo_round) {
+    text = "Start a new round to send again.";
   }
   const detail = byId("send-detail");
   detail.textContent = text;
   detail.hidden = !text;
   const button = byId("send-button");
   button.disabled = !!model.busy || !state?.can_send;
-  button.textContent = model.busy === "send" ? "กำลังส่ง…"
-    : state?.waiting ? "ส่ง LINE · " + state.waiting + " ข้อความ" : "ส่ง LINE";
+  button.textContent = model.busy === "send" ? "Sending…" : "Send to LINE";
 }
 
 function renderActions() {
@@ -336,23 +330,19 @@ function renderActions() {
   const source = sourceMode();
   const demo = source === "demo";
   const busy = !!model.busy;
-  const loadingLabel = "กำลังประมวลผล…";
+  const loadingLabel = "Processing…";
   byId("upload-field").hidden = source !== "upload";
   byId("text-field").hidden = source !== "text";
-  const hint = byId("gemini-hint");
-  const needsGemini = demo && inbox?.sources.some((item) => item.free_form && model.queuedEmails.has(item.id));
-  hint.hidden = !needsGemini || !!inbox.gemini_available;
-  hint.textContent = inbox?.demo_only ? "ใช้ลิงก์ส่วนตัวเพื่อทดสอบ Gemini API" : "เพิ่ม GEMINI_API_KEY เพื่ออ่านตัวอย่างข้อความอิสระ";
   const process = byId("process-button");
   const pending = demo ? pendingEmails().length : 0;
   const retries = demo && model.state ? failedEmails().length : 0;
-  process.hidden = !demo;
-  process.disabled = !demo || !model.token || busy || !model.queuedEmails.size || (!pending && !retries && !!model.state);
+  process.hidden = !demo || (!pending && !retries && !!model.state);
+  process.disabled = process.hidden || !model.token || busy || !model.queuedEmails.size;
   if (model.busy === "import") process.textContent = loadingLabel;
-  else if (model.busy === "preview") process.textContent = "กำลังอัปเดตสรุป…";
-  else if (pending) process.textContent = "ประมวลผล " + pending + " ฉบับ";
-  else if (retries) process.textContent = "ลองใหม่ " + retries + " ฉบับ";
-  else process.textContent = model.state ? "ประมวลผลครบแล้ว" : "อัปเดตสรุป LINE";
+  else if (model.busy === "preview") process.textContent = "Updating…";
+  else if (pending) process.textContent = "Process " + countLabel(pending, "email");
+  else if (retries) process.textContent = "Retry " + countLabel(retries, "email");
+  else process.textContent = "Refresh preview";
   const button = byId("import-button");
   button.hidden = demo;
   if (!demo) button.textContent = model.busy === "import" ? loadingLabel : importLabels[source];
@@ -437,7 +427,7 @@ byId("email-text").addEventListener("input", renderActions);
 byId("sample-text").addEventListener("click", () => {
   const text = byId("email-text");
   byId("email-subject").value = "";
-  text.value = "ชื่อผู้สมัคร: ผู้สมัครเดโม\nตำแหน่ง: AI Engineer\nวันที่สัมภาษณ์: 7 ส.ค. 2569\nเวลาสัมภาษณ์: 10:30 น.";
+  text.value = "Candidate: Sample Candidate\nPosition: AI Engineer\nDate: 7 Aug 2026\nTime: 10:30";
   text.focus();
   renderActions();
 });
@@ -492,10 +482,11 @@ byId("send-button").addEventListener("click", () => {
     preview_version: model.state.preview_version, email_ids: model.state.email_ids, demo_round: model.state.demo_round,
   };
   runAction("send", "/api/send", JSON.stringify(payload), { "Content-Type": "application/json" }, ({ sent, failed, errors }) => {
+    const sentText = "LINE accepted " + countLabel(sent, "message") + ".";
     if (failed) {
-      notice("LINE ตอบรับ " + sent + " ข้อความ · ค้าง " + failed + " ข้อความ" + (errors?.length ? " · " + errors[0] : ""), "error");
+      notice(sentText + " " + failed + " failed." + (errors?.length ? " " + errors[0] : ""), "error");
     } else {
-      notice("LINE ตอบรับแล้ว " + sent + " ข้อความ");
+      notice(sentText);
     }
   });
 });

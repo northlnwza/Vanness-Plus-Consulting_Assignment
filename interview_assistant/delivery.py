@@ -49,7 +49,7 @@ def build_digests(rows: Iterable[ScheduledRow]) -> Iterator[Digest]:
     for key, records in groupby(rows, key=lambda row: row.position_key):
         appointments = list(records)
         position = appointments[0].position
-        header = f"ตารางสัมภาษณ์ | {position}\nเวลา Asia/Bangkok"
+        header = f"Interview schedule | {position}\nBangkok time (UTC+7)"
         lines, row_ids = [header], []
         length = message_length(header)
         for row in appointments:

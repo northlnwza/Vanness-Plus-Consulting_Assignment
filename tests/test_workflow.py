@@ -47,8 +47,9 @@ class InterviewWorkflowTests(unittest.TestCase):
         self.assertEqual(len(pushes), 12)
         digests = {}
         for push in pushes:
-            heading, _, *appointments = push["messages"][0]["text"].splitlines()
-            position = heading.removeprefix("ตารางสัมภาษณ์ | ")
+            heading, timezone, *appointments = push["messages"][0]["text"].splitlines()
+            self.assertEqual(timezone, "Bangkok time (UTC+7)")
+            position = heading.removeprefix("Interview schedule | ")
             digests[position] = (push["to"], appointments)
         self.assertEqual(
             {position: (recipient, len(appointments)) for position, (recipient, appointments) in digests.items()},

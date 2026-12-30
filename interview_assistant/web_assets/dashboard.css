@@ -52,7 +52,6 @@ input[type="search"] { width: 100%; }
 .notice { margin-bottom: 15px; padding: 10px 13px; border: 1px solid #b7dbc5; border-radius: 9px; background: #ebf6ee; color: #20543c; font-size: .86rem; }
 .notice[data-tone="error"], .review-note { border: 1px solid #edd6bc; background: #fff6e8; color: #724921; }
 .hint, .empty, .panel-header p, .line-message small { color: var(--muted); font-size: .8rem; }
-.source-form .hint { margin-top: 8px; }
 .empty, .email-preview-hint { padding: 11px 14px; }
 
 .workspace { display: grid; grid-template-columns: minmax(0, 1.04fr) minmax(0, .94fr) minmax(0, 1.02fr); align-items: start; gap: 13px; }
@@ -77,7 +76,6 @@ input[type="search"] { width: 100%; }
 .queue-button, .move-back { flex: none; white-space: nowrap; font-size: .76rem; }
 .queue-button { padding: 4px 7px; border: 1px solid #c7dcd3; border-radius: 6px; background: #edf6f0; color: var(--green); font-weight: 750; }
 .queue-button:hover:not(:disabled) { background: #dcefe3; }
-.sample-format { color: var(--green); font-size: .72rem; }
 .source-card[hidden] + .email-preview { grid-column: 1 / -1; }
 .email-preview .panel-header { background: #f6faf7; border-radius: 14px 14px 0 0; overflow-wrap: anywhere; }
 .email-preview pre, .line-message pre {
@@ -98,12 +96,10 @@ input[type="search"] { width: 100%; }
 .appointment { padding: 9px 10px; border: 1px solid var(--edge); border-radius: 9px; font-size: .83rem; overflow-wrap: anywhere; }
 .appointment h3, .message-heading h3 { font-size: .9rem; }
 .appointment-time { color: var(--green); font-weight: 700; }
-.appointment small { display: block; margin-top: 8px; color: var(--muted); }
-.appointment blockquote { margin: 3px 0 0; padding: 4px 8px; border-left: 2px solid #b4d5c5; background: #f6f9f7; }
+.appointment blockquote { margin: 7px 0 0; padding: 4px 8px; border-left: 2px solid #b4d5c5; background: #f6f9f7; }
 .review-note { padding: 7px 9px; border-radius: 8px; font-size: .82rem; overflow-wrap: anywhere; }
 
 .line-header { background: var(--deep); color: white; border-radius: 14px 14px 0 0; }
-.line-header p { color: #d5eade; }
 .line-messages { display: grid; gap: 8px; min-height: 9rem; max-height: 57vh; overflow: auto; padding: 12px; background: #eaf3ed; }
 .line-message { min-width: 0; border: 1px solid var(--edge); border-radius: 9px; padding: 8px 10px; background: white; }
 .line-message.related { border-color: #76b397; }
