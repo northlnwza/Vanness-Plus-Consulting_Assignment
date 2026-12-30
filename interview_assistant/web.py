@@ -1,6 +1,7 @@
 """Dashboard for reviewing interview summaries and sending them to LINE."""
 
-from contextlib import closing, contextmanager
+from collections import defaultdict
+from contextlib import closing, contextmanager, nullcontext
 from datetime import timedelta
 import hmac
 import os
@@ -20,6 +21,9 @@ from .workflow import configured_agent, dispatch, ingest, line_config, line_rout
 
 
 DEMO_INBOX = Path(__file__).resolve().parents[1] / "examples" / "inbox"
+MAIL_TEXT_LIMIT = 60_000
+DEMO_SOURCE_LIMIT = 16_000
+UPLOAD_TYPES = {".eml", ".txt"}
 
 
 def dashboard_link_token(password: str) -> str:
@@ -30,10 +34,22 @@ def masked_recipient(recipient: str) -> str:
     return f"{recipient[0]}…{recipient[-4:]}" if len(recipient) > 5 else ""
 
 
+def source_preview(source, limit: int = MAIL_TEXT_LIMIT) -> dict:
+    body = source["body"]
+    return dict(source) | {"body": body[:limit], "truncated": len(body) > limit}
+
+
 def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> dict:
     drafts = list(build_digests(store.unqueued()))
     history = store.delivery_history()
     pending = [delivery for delivery, _ in history if delivery.sent_at is None]
+    sources = [dict(row) | {"available": bool(row["available"])} for row in store.sources()]
+    sources_by_row = {}
+    sources_by_delivery = defaultdict(set)
+    for row in store.interview_sources():
+        sources_by_row[row["id"]] = row["email_id"]
+        if row["delivery_id"]:
+            sources_by_delivery[row["delivery_id"]].add(row["email_id"])
     messages = []
     for item in drafts:
         messages.append({
@@ -43,6 +59,7 @@ def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> d
             "appointments": len(item.row_ids),
             "status": "ready",
             "recipient": masked_recipient(routes.recipient(item.position_key)),
+            "source_ids": list(dict.fromkeys(sources_by_row[row_id] for row_id in item.row_ids)),
         })
     for item, count in history:
         messages.append({
@@ -52,6 +69,7 @@ def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> d
             "appointments": count,
             "status": "sent" if item.sent_at else "queued",
             "recipient": masked_recipient(item.recipient),
+            "source_ids": sorted(sources_by_delivery[item.retry_key]),
         })
     messages.sort(key=lambda item: item["position"].casefold())
 
@@ -65,7 +83,8 @@ def dashboard_state(store: Store, routes: Routes, *, line_configured: bool) -> d
     return {
         "messages": messages,
         "reviews": [dict(row) for row in store.pending_reviews()],
-        "emails": store.email_count(),
+        "sources": sources,
+        "emails": len(sources),
         "appointments": sum(message["appointments"] for message in messages),
         "positions": len({message["position"] for message in messages}),
         "waiting": waiting_count,
@@ -87,6 +106,7 @@ def create_app(
     hosted: bool = False,
 ) -> Flask:
     app = Flask(__name__, static_folder="web_assets", static_url_path="/assets")
+    app.json.ensure_ascii = False
     limit_mb = 4 if hosted else 8
     app.config["MAX_CONTENT_LENGTH"] = limit_mb * 1024 * 1024
     link_token = dashboard_link_token(dashboard_password) if hosted and dashboard_password else None
@@ -110,10 +130,11 @@ def create_app(
     lock = Lock()
 
     @contextmanager
-    def open_store():
+    def open_store(*, seed_demo: bool = True):
         if g.demo_only:
             with closing(Store(Path(":memory:"))) as store:
-                ingest(store, read_files(demo_inbox), None)
+                if seed_demo:
+                    ingest(store, read_files(demo_inbox), None)
                 yield store
         else:
             with closing(Store(database, database_url=database_url)) as store:
@@ -203,54 +224,83 @@ def create_app(
 
     @app.get("/api/state")
     def get_state():
-        with lock, open_store() as store:
+        with (nullcontext() if g.demo_only else lock), open_store() as store:
             return jsonify(state=state(store), token=g.write_token)
+
+    @app.get("/api/source")
+    def get_source():
+        email_id = request.args.get("id", "")
+        if not email_id or "\x00" in email_id:
+            return jsonify(error="เลือกอีเมลต้นทางก่อนเปิดดู"), 400
+        with open_store() as store:
+            source = store.source(email_id)
+            if source is None:
+                return jsonify(error="นำเข้าอีเมลต้นทางอีกครั้งเพื่อเปิดอ่าน"), 404
+            return jsonify(source=source_preview(source))
 
     @app.post("/api/import")
     def import_email():
         source = request.form.get("source")
-        if source not in {"demo", "mailpit", "upload"}:
+        if source not in {"demo", "mailpit", "upload", "text"}:
             return jsonify(error="เลือกแหล่งอีเมลก่อนประมวลผล"), 400
+        if source == "mailpit" and (g.demo_only or not mailpit_url):
+            return jsonify(error="เปิดลิงก์ส่วนตัวและตั้ง MAILPIT_URL ก่อนอ่านจาก Mailpit"), 409
 
-        if g.demo_only:
-            if source != "demo":
-                return jsonify(error="โหมดเดโมใช้ชุดอีเมลตัวอย่าง"), 409
-            with open_store() as store:
-                return jsonify(state=state(store), result={
-                    "processed": store.email_count(), "duplicates": 0, "ignored": 0, "deferred": 0,
-                })
-        if source == "mailpit" and not mailpit_url:
-            return jsonify(error="ตั้ง MAILPIT_URL ก่อนอ่านจาก Mailpit"), 409
+        messages = []
+        if source == "upload":
+            uploaded = request.files.getlist("emails")
+            if not 1 <= len(uploaded) <= 30 or any(
+                Path(item.filename or "").suffix.lower() not in UPLOAD_TYPES for item in uploaded
+            ):
+                return jsonify(error="เลือกไฟล์ .eml หรือ .txt จำนวน 1–30 ไฟล์"), 400
+            try:
+                for item in uploaded:
+                    raw = item.read()
+                    if Path(item.filename or "").suffix.lower() == ".txt":
+                        messages.append(Mail.from_text(raw.decode("utf-8-sig")))
+                    else:
+                        messages.append(Mail.parse(raw))
+            except (OSError, ValueError):
+                return jsonify(error="เปิดไฟล์ไม่ได้ ตรวจว่าเป็นอีเมล .eml หรือข้อความ .txt แบบ UTF-8"), 400
+        elif source == "text":
+            text = request.form.get("text", "")
+            if not text.strip() or len(text) > MAIL_TEXT_LIMIT:
+                return jsonify(error=f"วางข้อความอีเมล 1–{MAIL_TEXT_LIMIT:,} ตัวอักษร"), 400
+            try:
+                messages.append(Mail.from_text(text, request.form.get("subject", "")))
+            except ValueError:
+                return jsonify(error="วางเนื้อหาอีเมลในช่องข้อความ"), 400
+        elif source == "demo":
+            messages = read_files(demo_inbox)
 
-        uploaded = request.files.getlist("emails")
-        if source == "upload" and (
-            not 1 <= len(uploaded) <= 30
-            or any(not (item.filename or "").lower().endswith(".eml") for item in uploaded)
-        ):
-            return jsonify(error="เลือกไฟล์ .eml จำนวน 1–30 ไฟล์"), 400
-
-        with lock, open_store() as store, configured_agent() as agent:
+        guard = nullcontext() if g.demo_only else lock
+        agent_context = nullcontext() if g.demo_only else configured_agent()
+        with guard, open_store(seed_demo=False) as store, agent_context as agent:
             try:
                 if source == "mailpit":
                     with httpx.Client(base_url=mailpit_url, timeout=10) as inbox:
                         result = ingest(store, read_mailpit(inbox), agent)
                 else:
-                    messages = (
-                        read_files(demo_inbox)
-                        if source == "demo"
-                        else [Mail.parse(item.read()) for item in uploaded]
-                    )
                     result = ingest(store, messages, agent)
             except httpx.HTTPError:
                 return jsonify(error="อ่าน Mailpit ไม่สำเร็จ ตรวจว่าเปิดกล่องทดสอบแล้ว"), 502
             except (OSError, ValueError):
                 return jsonify(error="อ่านอีเมลชุดนี้ไม่สำเร็จ ตรวจรูปแบบไฟล์แล้วลองอีกครั้ง"), 400
-            return jsonify(state=state(store), result={
-                "processed": result.processed,
-                "duplicates": result.duplicates,
-                "ignored": result.ignored,
-                "deferred": result.deferred,
-            })
+            response = {
+                "state": state(store),
+                "result": {
+                    "processed": result.processed,
+                    "duplicates": result.duplicates,
+                    "ignored": result.ignored,
+                    "deferred": result.deferred,
+                },
+            }
+            if g.demo_only and source in {"upload", "text"}:
+                response["source_previews"] = {
+                    item["id"]: source_preview(store.source(item["id"]), DEMO_SOURCE_LIMIT)
+                    for item in response["state"]["sources"]
+                }
+            return jsonify(response)
 
     @app.post("/api/send")
     def send():

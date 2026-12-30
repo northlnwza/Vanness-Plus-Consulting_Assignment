@@ -264,6 +264,8 @@ def parse_time(value: str) -> time:
 
 
 def validate_row(row: ModelRow, role: str, method: str, body: str) -> Interview:
+    if not role or len(role) > 200:
+        raise ValueError("Missing or oversized position")
     name = compact(row.candidate_name or "")
     if not name or len(name) > 200:
         raise ValueError("Missing or oversized candidate name")
@@ -288,10 +290,10 @@ def validate_row(row: ModelRow, role: str, method: str, body: str) -> Interview:
 
 def extract(mail: Mail, agent: GeminiExtractor | None = None) -> Extraction:
     match = SUBJECT.fullmatch(compact(mail.subject).translate(THAI_DIGITS))
-    if not match:
+    if not match and not mail.is_text:
         return Extraction(False, [], [])
-    role = compact(match["position"])
-    if len(role) > 200:
+    subject_role = compact(match["position"]) if match else ""
+    if len(subject_role) > 200:
         return Extraction(True, [], ["Position in the subject is too long"])
 
     text = "\n".join(line for line in mail.text.splitlines() if not line.lstrip().startswith(">"))
@@ -324,6 +326,7 @@ def extract(mail: Mail, agent: GeminiExtractor | None = None) -> Extraction:
     interviews, reviews = [], []
     for number, row in enumerate(rows, start=1):
         try:
+            role = subject_role or compact(row.position or "")
             interviews.append(validate_row(row, role, method, body))
         except ValueError as exc:
             reviews.append(f"Row {number}: {exc}")

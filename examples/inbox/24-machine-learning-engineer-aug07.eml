@@ -1,0 +1,16 @@
+From: Data Recruiting <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Mon, 03 Aug 2026 08:00:00 +0700
+Message-ID: <24-machine-learning-engineer-aug07@example.test>
+Subject: Interview Appointment for Machine Learning Engineer on 7 Aug, 2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Both candidates will discuss a model evaluation project.</p>
+<table>
+  <tr><th>Candidate Name</th><th>Position</th><th>Interview Date</th><th>Interview Time</th></tr>
+  <tr><td>Candidate AE</td><td>Machine Learning Engineer</td><td>7 Aug 2026</td><td>10:00</td></tr>
+  <tr><td>Candidate AF</td><td>Machine Learning Engineer</td><td>7 Aug 2026</td><td>13:00</td></tr>
+</table>
+</body></html>

@@ -47,6 +47,7 @@ def configured_agent() -> Iterator[GeminiExtractor | None]:
 def ingest(store: Store, messages: Iterable[Mail], agent: GeminiExtractor | None) -> Ingestion:
     stats = Ingestion()
     for mail in messages:
+        store.remember_source(mail)
         if store.has_email(mail.identifier):
             stats.duplicates += 1
             continue

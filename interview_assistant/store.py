@@ -11,12 +11,19 @@ from psycopg.rows import dict_row
 
 from .delivery import Delivery, PreviewChanged, Routes, ScheduledRow, build_digests, preview_version
 from .extraction import Extraction, position_key
+from .mailbox import Mail
 
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS emails (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL CHECK (status IN ('processed', 'needs_review', 'ignored'))
+);
+CREATE TABLE IF NOT EXISTS email_sources (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    body TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS reviews (
 {ordered_id}    email_id TEXT NOT NULL REFERENCES emails (id),
@@ -80,7 +87,8 @@ class Store:
                     # Serialize first-time schema creation across serverless instances.
                     self.db.execute("SELECT pg_advisory_xact_lock(7183092054601)")
                     ready = self.db.execute(
-                        "SELECT to_regclass('interviews_to_queue') AS ready"
+                        "SELECT to_regclass('interviews_to_queue') IS NOT NULL "
+                        "AND to_regclass('email_sources') IS NOT NULL AS ready"
                     ).fetchone()
                     if not ready["ready"]:
                         self.db.execute(POSTGRES_SCHEMA, prepare=False)
@@ -123,6 +131,33 @@ class Store:
 
     def has_email(self, email_id: str) -> bool:
         return self._execute("SELECT 1 FROM emails WHERE id = ?", (email_id,)).fetchone() is not None
+
+    def remember_source(self, mail: Mail) -> None:
+        values = tuple(value.replace("\x00", "\ufffd") for value in (mail.subject, mail.sender, mail.display_body()))
+        with self._transaction():
+            self._execute(
+                "INSERT INTO email_sources (id, subject, sender, body) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(id) DO NOTHING",
+                (mail.identifier, *values),
+            )
+
+    def sources(self):
+        return self._execute(
+            """
+            SELECT s.id, s.subject, s.sender, COALESCE(e.status, 'deferred') AS status, TRUE AS available
+            FROM email_sources s LEFT JOIN emails e ON e.id = s.id
+            UNION ALL
+            SELECT e.id, '', '', e.status, FALSE
+            FROM emails e WHERE NOT EXISTS (SELECT 1 FROM email_sources s WHERE s.id = e.id)
+            ORDER BY subject, id
+            """
+        ).fetchall()
+
+    def source(self, email_id: str):
+        return self._execute("SELECT id, subject, sender, body FROM email_sources WHERE id = ?", (email_id,)).fetchone()
+
+    def interview_sources(self):
+        return self._execute("SELECT id, email_id, delivery_id FROM interviews").fetchall()
 
     def record(self, email_id: str, result: Extraction) -> bool:
         status = "processed"

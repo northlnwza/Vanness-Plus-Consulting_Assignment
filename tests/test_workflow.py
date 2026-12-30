@@ -36,15 +36,15 @@ class InterviewWorkflowTests(unittest.TestCase):
             line = LineClient(http, "test-token")
             with closing(Store(path)) as store:
                 stats = ingest(store, read_files(FIXTURES / "inbox"), None)
-                self.assertEqual(stats.processed, 11)
-                self.assertEqual(stats.methods, {"html_table": 8, "labeled_text": 4})
-                self.assertEqual(dispatch(store, routes, line), (6, 0))
+                self.assertEqual((stats.processed, stats.ignored), (24, 1))
+                self.assertEqual(stats.methods, {"html_table": 20, "labeled_text": 13})
+                self.assertEqual(dispatch(store, routes, line), (12, 0))
             with closing(Store(path)) as store:
                 stats = ingest(store, read_files(FIXTURES / "inbox"), None)
-                self.assertEqual(stats.duplicates, 11)
+                self.assertEqual(stats.duplicates, 25)
                 self.assertEqual(dispatch(store, routes, line), (0, 0))
 
-        self.assertEqual(len(pushes), 6)
+        self.assertEqual(len(pushes), 12)
         digests = {}
         for push in pushes:
             heading, _, *appointments = push["messages"][0]["text"].splitlines()
@@ -53,22 +53,32 @@ class InterviewWorkflowTests(unittest.TestCase):
         self.assertEqual(
             {position: (recipient, len(appointments)) for position, (recipient, appointments) in digests.items()},
             {
-                "AI Engineer": ("engineering", 2),
-                "AI Engineer Trainee": ("demo", 2),
-                "Backend Engineer": ("demo", 2),
-                "Data Engineer": ("demo", 3),
-                "Sales & Marketing Trainee": ("sales", 1),
-                "UX/UI Designer": ("demo", 2),
+                "AI Engineer": ("engineering", 4),
+                "AI Engineer Trainee": ("demo", 4),
+                "Backend Engineer": ("demo", 4),
+                "Cloud Support Engineer": ("demo", 1),
+                "Data Engineer": ("demo", 5),
+                "DevOps Engineer": ("demo", 3),
+                "Machine Learning Engineer": ("demo", 2),
+                "Mobile Developer": ("demo", 1),
+                "Product Manager": ("demo", 2),
+                "QA Engineer": ("demo", 2),
+                "Sales & Marketing Trainee": ("sales", 2),
+                "UX/UI Designer": ("demo", 3),
             },
         )
         self.assertEqual(digests["AI Engineer"][1], [
             "• 30/07/2026 09:30 — Candidate A",
             "• 31/07/2026 14:00 — Candidate B",
+            "• 03/08/2026 10:00 — Candidate O",
+            "• 03/08/2026 14:30 — Candidate N",
         ])
         self.assertEqual(digests["Data Engineer"][1], [
             "• 29/07/2026 11:30 — Candidate I",
             "• 31/07/2026 09:00 — Candidate H",
             "• 31/07/2026 15:00 — Candidate G",
+            "• 03/08/2026 11:30 — Candidate S",
+            "• 03/08/2026 15:00 — Candidate R",
         ])
 
     def test_timeout_keeps_the_same_line_retry_key(self):

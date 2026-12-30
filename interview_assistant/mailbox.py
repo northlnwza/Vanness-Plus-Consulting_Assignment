@@ -1,4 +1,4 @@
-"""Read RFC 822 email from disk or a Mailpit inbox."""
+"""Read RFC 822 email and plain text from the supported sources."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ from pathlib import Path
 from smtplib import SMTP
 from urllib.parse import quote
 
+from bs4 import BeautifulSoup
 import httpx
 
 
@@ -28,11 +29,13 @@ class Mail:
     subject: str
     html: str
     text: str
+    sender: str = ""
+    is_text: bool = False
 
     @classmethod
     def parse(cls, raw: bytes) -> "Mail":
         message = BytesParser(policy=policy.default).parsebytes(raw)
-        identifier = str(message.get("Message-ID", "")).strip()
+        identifier = str(message.get("Message-ID", "")).replace("\x00", "").strip()
         if not identifier:
             identifier = "sha256:" + sha256(raw).hexdigest()
         html_part = message.get_body(preferencelist=("html",))
@@ -42,7 +45,35 @@ class Mail:
             subject=str(message.get("Subject", "")),
             html=body_content(html_part),
             text=body_content(text_part),
+            sender=str(message.get("From", "")),
         )
+
+    @classmethod
+    def from_text(cls, text: str, subject: str = "") -> "Mail":
+        body = text.replace("\r\n", "\n").replace("\r", "\n").strip().removeprefix("\ufeff").strip()
+        first_line, _, remainder = body.partition("\n")
+        label, separator, value = first_line.partition(":")
+        if separator and label.strip().casefold() in {"subject", "หัวข้อ", "หัวเรื่อง"}:
+            subject = subject.strip() or value.strip()
+            body = remainder.strip()
+        if not body:
+            raise ValueError("Empty email text")
+        subject = subject.strip()
+        identifier = "text:" + sha256(f"{len(subject)}:{subject}{body}".encode()).hexdigest()
+        return cls(identifier, subject, "", body, is_text=True)
+
+    def display_body(self) -> str:
+        if self.text.strip() or not self.html:
+            return self.text
+        document = BeautifulSoup(self.html, "html.parser")
+        for element in document.select("script, style, template"):
+            if element.parent is not None:
+                element.decompose()
+        for row in document.find_all("tr"):
+            cells = row.find_all(["th", "td"], recursive=False)
+            if cells and not row.find("table"):
+                row.replace_with(" | ".join(cell.get_text(" ", strip=True) for cell in cells))
+        return document.get_text("\n", strip=True)
 
 
 def email_files(directory: Path) -> list[Path]:

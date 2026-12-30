@@ -1,0 +1,16 @@
+From: Infrastructure Recruiting <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Mon, 03 Aug 2026 08:00:00 +0700
+Message-ID: <18-devops-engineer-aug04@example.test>
+Subject: Interview Appointment for DevOps Engineer on 4 Aug, 2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Please share these slots with the on-call interview panel.</p>
+<table>
+  <tr><th>Candidate Name</th><th>Position</th><th>Interview Date</th><th>Interview Time</th></tr>
+  <tr><td>Candidate W</td><td>DevOps Engineer</td><td>2026-08-04</td><td>16:00</td></tr>
+  <tr><td>Candidate X</td><td>DevOps Engineer</td><td>2026-08-04</td><td>09:45</td></tr>
+</table>
+</body></html>

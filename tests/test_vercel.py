@@ -1,12 +1,13 @@
 from base64 import b64encode
 from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from interview_assistant.store import Store
-from interview_assistant.web import create_app, dashboard_link_token
+from interview_assistant.web import DEMO_INBOX, create_app, dashboard_link_token
 
 
 class HostedDashboardTests(unittest.TestCase):
@@ -24,7 +25,7 @@ class HostedDashboardTests(unittest.TestCase):
                     self.assertEqual(asset.status_code, 200)
             initial = client.get("/api/state").get_json()
             state = initial["state"]
-            self.assertEqual((state["emails"], state["appointments"], state["waiting"]), (11, 12, 6))
+            self.assertEqual((state["emails"], state["appointments"], state["waiting"]), (25, 33, 12))
             self.assertTrue(state["demo_only"])
             self.assertFalse(state["can_send"])
             self.assertEqual(state["setup_required"], ["DASHBOARD_PASSWORD"])
@@ -54,7 +55,7 @@ class HostedDashboardTests(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 200)
             state = response.get_json()["state"]
-            self.assertEqual(state["waiting"], 6)
+            self.assertEqual(state["waiting"], 12)
             self.assertEqual(state["setup_required"], ["LINE_CHANNEL_ACCESS_TOKEN", "LINE_RECIPIENT_ID"])
 
     def test_hosted_dashboard_uses_private_link_for_live_access(self):
@@ -79,7 +80,7 @@ class HostedDashboardTests(unittest.TestCase):
             sample = public.get("/api/state").get_json()
             self.assertTrue(sample["state"]["demo_only"])
             self.assertFalse(sample["state"]["can_send"])
-            self.assertEqual(sample["state"]["emails"], 11)
+            self.assertEqual(sample["state"]["emails"], 25)
             blocked = public.post(
                 "/api/send", json={"preview_version": sample["state"]["preview_version"]},
                 headers={"X-Dashboard-Token": sample["token"]},
@@ -107,6 +108,36 @@ class HostedDashboardTests(unittest.TestCase):
             self.assertEqual(imported.status_code, 200)
             self.assertTrue(imported.get_json()["state"]["can_send"])
             self.assertTrue(public.get("/api/state").get_json()["state"]["demo_only"])
+            pasted = private.post("/api/import", headers={"X-Dashboard-Token": live["token"]}, data={
+                "source": "text", "subject": "Private interview",
+                "text": "Candidate: Private Person\nPosition: Test Role\nDate: 2026-08-09\nTime: 09:00",
+            }).get_json()
+            private_email = next(item for item in pasted["state"]["sources"] if item["subject"] == "Private interview")
+            query = {"id": private_email["id"]}
+            self.assertIn("Private Person", private.get("/api/source", query_string=query).get_json()["source"]["body"])
+            self.assertEqual(public.get("/api/source", query_string=query).status_code, 404)
+
+    def test_public_upload_and_paste_preview_only_the_submitted_emails(self):
+        text = "ชื่อผู้สมัคร: ผู้สมัครทดสอบ\nตำแหน่ง: Test Role\nวันที่: ๙ ส.ค. ๒๕๖๙\nเวลา: 09:00"
+        mail = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()
+        with patch("interview_assistant.web.configured_agent", side_effect=AssertionError("Public Gemini call")):
+            client = create_app(
+                Path(":memory:"), hosted=True, database_url="postgresql://unused.invalid/unused",
+            ).test_client()
+            headers = {"X-Dashboard-Token": client.get("/api/state").get_json()["token"]}
+            upload = client.post("/api/import", headers=headers, data={
+                "source": "upload", "emails": [(BytesIO(mail), "email.eml"), (BytesIO(text.encode()), "email.txt")],
+            }).get_json()
+            self.assertEqual(upload["state"]["appointments"], 2)
+            self.assertEqual(upload["state"]["emails"], 2)
+            self.assertFalse(upload["state"]["can_send"])
+
+            pasted = client.post("/api/import", headers=headers, data={"source": "text", "text": text}).get_json()
+            self.assertEqual(pasted["state"]["appointments"], 1)
+            email_id = pasted["state"]["messages"][0]["source_ids"][0]
+            self.assertEqual(pasted["source_previews"][email_id]["body"], text)
+            self.assertEqual(client.get("/api/source", query_string={"id": email_id}).status_code, 404)
+            self.assertEqual(client.get("/api/state").get_json()["state"]["emails"], 25)
 
 
 if __name__ == "__main__":

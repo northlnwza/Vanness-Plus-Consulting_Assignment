@@ -1,6 +1,7 @@
-from contextlib import redirect_stderr
+from contextlib import closing, redirect_stderr
 from io import BytesIO, StringIO
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -24,7 +25,7 @@ class DashboardTests(unittest.TestCase):
             response = client.post("/api/import", data={"source": "demo"}, headers=headers)
             self.assertEqual(response.status_code, 200)
             state = response.get_json()["state"]
-            self.assertEqual((state["emails"], state["appointments"], state["waiting"]), (11, 12, 6))
+            self.assertEqual((state["emails"], state["appointments"], state["waiting"]), (25, 33, 12))
             self.assertTrue(state["can_send"])
             self.assertNotIn(settings["LINE_CHANNEL_ACCESS_TOKEN"], response.get_data(as_text=True))
             self.assertNotIn(settings["LINE_RECIPIENT_ID"], response.get_data(as_text=True))
@@ -38,14 +39,18 @@ class DashboardTests(unittest.TestCase):
             response = client.post("/api/send", json=approved, headers=headers)
             self.assertEqual(response.status_code, 200)
             result = response.get_json()
-            self.assertEqual((result["sent"], result["state"]["waiting"]), (6, 0))
+            self.assertEqual((result["sent"], result["state"]["waiting"]), (12, 0))
             self.assertTrue(all(item["status"] == "sent" for item in result["state"]["messages"]))
             sent = [call.args[1] for call in push.call_args_list]
             self.assertEqual([item.text for item in sent], [item["text"] for item in state["messages"]])
             self.assertTrue(all(item.recipient == settings["LINE_RECIPIENT_ID"] for item in sent))
+            self.assertEqual(
+                [item["source_ids"] for item in result["state"]["messages"]],
+                [sorted(item["source_ids"]) for item in state["messages"]],
+            )
 
             self.assertEqual(client.post("/api/send", json=approved, headers=headers).status_code, 409)
-            self.assertEqual(push.call_count, 6)
+            self.assertEqual(push.call_count, 12)
 
     def test_upload_reuses_email_deduplication_and_can_preview_without_line(self):
         raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()
@@ -63,6 +68,33 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(data["state"]["appointments"], 1)
                 self.assertFalse(data["state"]["can_send"])
                 self.assertIn("Candidate A", data["state"]["messages"][0]["text"])
+                email_id = data["state"]["messages"][0]["source_ids"][0]
+                source = client.get("/api/source", query_string={"id": email_id}).get_json()["source"]
+                self.assertIn("AI Engineer", source["subject"])
+                self.assertIn("Candidate A", source["body"])
+
+    def test_reimport_backfills_original_for_a_database_from_before_source_storage(self):
+        raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()
+        with TemporaryDirectory() as temporary, patch.dict("os.environ", {}, clear=True):
+            database = Path(temporary) / "web.sqlite3"
+            client = create_app(database).test_client()
+            headers = {"X-Dashboard-Token": client.get("/api/state").get_json()["token"]}
+
+            def upload():
+                return client.post("/api/import", headers=headers, data={
+                    "source": "upload", "emails": (BytesIO(raw), "interview.eml"),
+                }).get_json()
+
+            first = upload()
+            email_id = first["state"]["messages"][0]["source_ids"][0]
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("DROP TABLE email_sources")
+            self.assertFalse(client.get("/api/state").get_json()["state"]["sources"][0]["available"])
+            self.assertEqual(client.get("/api/source", query_string={"id": email_id}).status_code, 404)
+            reimported = upload()
+            self.assertEqual(reimported["result"]["duplicates"], 1)
+            self.assertEqual(reimported["state"]["appointments"], 1)
+            self.assertEqual(client.get("/api/source", query_string={"id": email_id}).status_code, 200)
 
     def test_line_error_explains_failed_send_and_keeps_message_queued(self):
         raw = (DEMO_INBOX / "03-ai-engineer-jul30.eml").read_bytes()

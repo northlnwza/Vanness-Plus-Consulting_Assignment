@@ -1,0 +1,16 @@
+From: Engineering Recruiting <demo-sender@example.test>
+To: Demo Inbox <demo-inbox@example.test>
+Date: Mon, 03 Aug 2026 08:00:00 +0700
+Message-ID: <22-mobile-developer-aug05@example.test>
+Subject: Interview Appointment for Mobile Developer on 5 Aug, 2026
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<p>Candidate AC has confirmed the date. The interview time is still pending.</p>
+<table>
+  <tr><th>Candidate Name</th><th>Position</th><th>Interview Date</th><th>Interview Time</th></tr>
+  <tr><td>Candidate AB</td><td>Mobile Developer</td><td>05/08/2026</td><td>09:15</td></tr>
+  <tr><td>Candidate AC</td><td>Mobile Developer</td><td>05/08/2026</td><td></td></tr>
+</table>
+</body></html>
