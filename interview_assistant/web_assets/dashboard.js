@@ -9,6 +9,7 @@ const model = {
   preview: new URLSearchParams(window.location.search).get("preview") === "1",
   busy: "",
   sourceId: "",
+  demoRound: "",
   queuedEmails: new Set(),
   sampleReadings: new Map(),
   readings: new Map(),
@@ -302,14 +303,20 @@ function renderLine(show) {
     list.append(card);
   }
   if (!messages.length) {
-    list.append(node("p", "empty", state ? "ยังไม่มีนัดที่พร้อมทำสรุป" : "ตัวอย่างจะแสดงเมื่ออัปเดตผลของกองนี้"));
+    let emptyText = "ตัวอย่างจะแสดงเมื่ออัปเดตผลของกองนี้";
+    if (state?.sent_appointments || state?.other_pending_appointments) emptyText = "ไม่มีข้อความใหม่ในชุดที่เลือก";
+    else if (state) emptyText = "ยังไม่มีนัดที่พร้อมทำสรุป";
+    list.append(node("p", "empty", emptyText));
   }
   let text = state ? "ชุดนี้ไม่มีข้อความรอส่ง" : "";
   if (state?.demo_only) text = "เปิดลิงก์ส่วนตัว (DASHBOARD_ACCESS_LINK) แล้วประมวลผลอีเมลเพื่อส่ง LINE";
   else if (state?.setup_required?.length) text = "ตั้งค่า " + state.setup_required.join(", ");
   else if (state?.invalid_line_routes || (state?.waiting && !state.destinations_ready)) text = "ตรวจค่าผู้รับ LINE ของแต่ละตำแหน่ง";
   else if (state?.waiting) text = "ส่งตามข้อความและผู้รับที่แสดง";
-  else if (state?.sent) text = "ส่งแล้ว " + state.sent + " ข้อความ · เลือกอีเมลฉบับอื่นเพื่อส่งรอบใหม่";
+  else if (state?.other_pending_appointments) text = "เลือกอีเมลให้ครบตามชุดที่ค้างส่งเพื่อลองส่งข้อความนั้นอีกครั้ง";
+  else if (state?.sent_appointments) {
+    text = state.demo_round ? "นัดที่เลือกส่งแล้วในรอบนี้ · กดเริ่มรอบใหม่เพื่อทดสอบอีกครั้ง" : "นัดที่เลือกเคยส่งแล้ว";
+  }
   const detail = byId("send-detail");
   detail.textContent = text;
   detail.hidden = !text;
@@ -404,6 +411,7 @@ byId("restart-button").addEventListener("click", () => {
   clearResult();
   model.queuedEmails.clear();
   model.sampleReadings.clear();
+  model.demoRound = "";
   model.sourceId = "";
   model.previews = new Map();
   form.reset();
@@ -445,8 +453,11 @@ function processQueue() {
     const saved = emailIds.filter((id) => !pending.includes(id));
     const demoResults = Object.fromEntries(saved.map((id) => [id, model.sampleReadings.get(id).demoResult]));
     body.set("demo_results", JSON.stringify(demoResults));
+  } else {
+    body.set("demo_round", model.demoRound);
   }
-  runAction(pending.length ? "import" : "preview", "/api/import", body, {}, ({ readings, demo_results }) => {
+  runAction(pending.length ? "import" : "preview", "/api/import", body, {}, ({ state, readings, demo_results }) => {
+    model.demoRound = state.demo_round || "";
     for (const reading of readings) {
       model.sampleReadings.set(reading.id, { ...reading, demoResult: demo_results?.[reading.id] });
     }
@@ -477,7 +488,9 @@ form.addEventListener("submit", (event) => {
 
 byId("send-button").addEventListener("click", () => {
   if (!model.state?.can_send) return;
-  const payload = { preview_version: model.state.preview_version, email_ids: model.state.email_ids };
+  const payload = {
+    preview_version: model.state.preview_version, email_ids: model.state.email_ids, demo_round: model.state.demo_round,
+  };
   runAction("send", "/api/send", JSON.stringify(payload), { "Content-Type": "application/json" }, ({ sent, failed, errors }) => {
     if (failed) {
       notice("LINE ตอบรับ " + sent + " ข้อความ · ค้าง " + failed + " ข้อความ" + (errors?.length ? " · " + errors[0] : ""), "error");

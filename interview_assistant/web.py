@@ -10,6 +10,7 @@ from pathlib import Path
 from secrets import compare_digest, token_urlsafe
 import sqlite3
 from threading import Lock
+from uuid import UUID, uuid4
 
 from flask import Flask, g, jsonify, request, session
 import httpx
@@ -56,6 +57,15 @@ def selected_email_ids(value, *, allow_empty: bool = False) -> tuple[str, ...]:
     return tuple(dict.fromkeys(value))
 
 
+def parse_demo_round(value) -> UUID:
+    if not isinstance(value, str) or len(value) != 36:
+        raise ValueError("Use a valid demo round ID")
+    round_id = UUID(value)
+    if round_id.version != 4:
+        raise ValueError("Use a valid demo round ID")
+    return round_id
+
+
 def reading_payload(reading: Reading) -> dict:
     result = reading.extraction
     return {
@@ -85,10 +95,19 @@ def dashboard_state(
                if scope is None or row["id"] in scope]
     sources_by_row = {}
     sources_by_delivery = defaultdict(set)
+    pending_keys = {item.retry_key for item in pending}
+    sent_appointments = 0
+    other_pending_appointments = 0
     for row in store.interview_sources():
-        sources_by_row[row["id"]] = row["email_id"]
+        email_id = row["email_id"]
+        sources_by_row[row["id"]] = email_id
         if row["delivery_id"]:
-            sources_by_delivery[row["delivery_id"]].add(row["email_id"])
+            sources_by_delivery[row["delivery_id"]].add(email_id)
+            if scope is None or email_id in scope:
+                if row["sent_at"]:
+                    sent_appointments += 1
+                elif row["delivery_id"] not in pending_keys:
+                    other_pending_appointments += 1
     messages = []
     for item in drafts:
         messages.append({
@@ -128,6 +147,8 @@ def dashboard_state(
         "positions": len({message["position"] for message in messages}),
         "waiting": waiting_count,
         "sent": sent_count,
+        "sent_appointments": sent_appointments,
+        "other_pending_appointments": other_pending_appointments,
         "line_configured": line_configured,
         "destinations_ready": destinations_ready,
         "can_send": bool(waiting_count and line_configured and destinations_ready),
@@ -175,12 +196,12 @@ def create_app(
                 for mail in read_files(directory)}
 
     @contextmanager
-    def open_store():
+    def open_store(demo_round: UUID | None = None):
         if g.demo_only:
             with closing(Store(Path(":memory:"))) as store:
                 yield store
         else:
-            with closing(Store(database, database_url=database_url)) as store:
+            with closing(Store(database, database_url=database_url, demo_round=demo_round)) as store:
                 yield store
 
     def state(store: Store, email_ids: tuple[str, ...] | None = None) -> dict:
@@ -205,6 +226,7 @@ def create_app(
             email_ids=email_ids,
         ) | {
             "demo_only": g.demo_only,
+            "demo_round": str(store.demo_round) if store.demo_round else None,
             "hosted": hosted,
             "mailpit_available": bool(mailpit_url) and not g.demo_only,
             "setup_required": required,
@@ -311,6 +333,7 @@ def create_app(
 
         messages = []
         email_ids = None
+        demo_round = None
         previous_ids = ()
         demo_results = {}
         if source == "upload":
@@ -350,6 +373,9 @@ def create_app(
                     raise ValueError("Pending emails must belong to the selected examples")
                 messages = [catalog[email_id][0] for email_id in pending_ids]
                 previous_ids = tuple(email_id for email_id in email_ids if email_id not in pending_ids)
+                round_value = request.form.get("demo_round")
+                if not g.demo_only and round_value is not None:
+                    demo_round = parse_demo_round(round_value) if round_value else uuid4()
                 if g.demo_only and previous_ids:
                     # Public previews have a fresh in-memory store on every request.
                     demo_results = DEMO_RESULTS.validate_json(request.form.get("demo_results", "{}"))
@@ -361,7 +387,7 @@ def create_app(
         guard = nullcontext() if g.demo_only else lock
         agent_context = configured_agent() if not g.demo_only and (messages or source == "mailpit") else nullcontext()
         readings = []
-        with guard, open_store() as store, agent_context as agent:
+        with guard, open_store(demo_round) as store, agent_context as agent:
             try:
                 if g.demo_only and source == "selected":
                     for email_id, extraction in demo_results.items():
@@ -409,10 +435,14 @@ def create_app(
             return jsonify(error="เปิดตัวอย่างสรุปล่าสุดก่อนส่ง"), 400
         try:
             email_ids = selected_email_ids(payload["email_ids"]) if payload.get("email_ids") is not None else None
+            round_value = payload.get("demo_round")
+            demo_round = parse_demo_round(round_value) if round_value is not None else None
+            if demo_round and email_ids is None:
+                raise ValueError("Select the emails for this demo round")
         except ValueError:
             return jsonify(error="เลือกอีเมลใหม่ก่อนส่ง"), 400
 
-        with lock, open_store() as store:
+        with lock, open_store(demo_round) as store:
             current = state(store, email_ids)
             if payload["preview_version"] != current["preview_version"]:
                 return jsonify(error="รายการสรุปเปลี่ยนแล้ว ตรวจตัวอย่างล่าสุดก่อนส่ง", state=current), 409

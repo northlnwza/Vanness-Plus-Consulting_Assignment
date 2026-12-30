@@ -15,6 +15,63 @@ from interview_assistant.web import DEMO_INBOX, create_app
 
 
 class DashboardTests(unittest.TestCase):
+    def test_new_demo_round_can_send_a_subset_of_a_previously_sent_batch(self):
+        every_email = ["<ai-engineer-30@example.test>", "<ai-engineer-31@example.test>",
+                       "<sales-marketing-30@example.test>"]
+        subset = every_email[1:]
+        settings = {"LINE_CHANNEL_ACCESS_TOKEN": "test-token", "LINE_RECIPIENT_ID": "U" + "a" * 32}
+        with (
+            TemporaryDirectory() as temporary,
+            patch.dict("os.environ", settings, clear=True),
+            patch("interview_assistant.web.LineClient.push", autospec=True) as push,
+        ):
+            client = create_app(Path(temporary) / "queue.sqlite3").test_client()
+            headers = {"X-Dashboard-Token": client.get("/api/state?originals=1").get_json()["token"]}
+
+            def preview(email_ids, round_id=None, pending=None):
+                data = {"source": "selected", "email_id": email_ids}
+                if round_id is not None:
+                    data["demo_round"] = round_id
+                if pending is not None:
+                    data["pending_ids"] = json.dumps(pending)
+                response = client.post("/api/import", data=data, headers=headers)
+                self.assertEqual(response.status_code, 200, response.get_json())
+                return response.get_json()["state"]
+
+            def send(state):
+                return client.post("/api/send", headers=headers, json={
+                    key: state[key] for key in ("preview_version", "email_ids", "demo_round")
+                })
+
+            legacy = preview(every_email)
+            self.assertEqual(send(legacy).get_json()["sent"], 2)
+            self.assertFalse(preview(subset)["can_send"])
+
+            full_round = preview(every_email, "")
+            self.assertTrue(full_round["can_send"])
+            self.assertEqual(send(full_round).get_json()["sent"], 2)
+            same_round = preview(subset, full_round["demo_round"], [])
+            self.assertFalse(same_round["can_send"])
+            self.assertEqual(same_round["sent_appointments"], 2)
+
+            next_round = preview(subset, "")
+            self.assertNotEqual(next_round["demo_round"], full_round["demo_round"])
+            self.assertTrue(next_round["can_send"])
+            self.assertEqual(next_round["sent_appointments"], 0)
+            self.assertEqual({item["status"] for item in next_round["messages"]}, {"ready"})
+            self.assertEqual(next_round["appointments"], 2)
+            self.assertNotIn("Candidate A", "\n".join(item["text"] for item in next_round["messages"]))
+            self.assertFalse(client.get("/api/state").get_json()["state"]["can_send"])
+
+            wrong_round = next_round | {"demo_round": full_round["demo_round"]}
+            self.assertEqual(send(wrong_round).status_code, 409)
+            self.assertEqual(push.call_count, 4)
+            confirmed = send(next_round).get_json()
+            self.assertEqual(confirmed["sent"], 2)
+            self.assertEqual(confirmed["state"]["sent_appointments"], 2)
+            self.assertEqual(send(next_round).status_code, 409)
+            self.assertEqual(push.call_count, 6)
+
     def test_queue_reads_only_new_emails_and_previews_the_entire_selection(self):
         first_ids = ["<ai-engineer-30@example.test>", "<sales-marketing-30@example.test>",
                      "<gemini-thai-invitation@example.test>"]
